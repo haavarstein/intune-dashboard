@@ -19,7 +19,7 @@ Client-side Microsoft Intune / Entra ops dashboard for MSPs and admins. Runs in 
 
 **Intune sub-tabs (22):** Overview · Installed · Approvals · Failed Install · Required Install · Required Uninstall · Software Metering · Remediation · Hardware · Disk Space · App Versions · Autopilot · BitLocker · **Secure Boot** · Management Health · Assignments · Posture · Vulnerabilities (P2/E5) · Drift & Compliance (P2/E5) · Soft-Deleted · Stale Users (P1) · AI Agents (P2/E5)
 
-Highlights that fill portal gaps: failed-install session-noise verdicts, MAA queue + email notifications, management-certificate health, Secure Boot on/off from DHA, BitLocker key-escrow gaps, compliance + Conditional Access posture audit, app version sprawl cleanup, software metering via Proactive Remediation, Autopilot v1/v2 counts, orphan delete, and Device Link CSV upload.
+Highlights that fill portal gaps: failed-install session-noise verdicts, search by Intune app id (the GUID from a Defender or Sentinel block), MAA queue + email notifications, management-certificate health, Secure Boot on/off from DHA, BitLocker key-escrow gaps, compliance + Conditional Access posture audit, app version sprawl cleanup, software metering via Proactive Remediation, Autopilot v1/v2 counts, orphan delete, and Device Link CSV upload.
 
 ---
 

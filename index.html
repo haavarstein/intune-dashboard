@@ -288,7 +288,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
       <!-- App picker (shown when no app selected) -->
       <div id="appPicker" class="app-picker">
         <div class="app-picker-bar">
-          <input type="text" class="search" id="appFilter" placeholder="Search apps by name or publisher…">
+          <input type="text" class="search" id="appFilter" placeholder="Search name, publisher, or app id…">
           <div class="filter-group">
             <span class="filter-group-label">Platform</span>
             <select class="filter-select" id="appPlatformFilter">
@@ -368,7 +368,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
           <div class="table-toolbar">
             <h2>Failed installs</h2>
             <div class="controls">
-              <input type="text" class="search" id="failedFilter" placeholder="Search device, user, error…">
+              <input type="text" class="search" id="failedFilter" placeholder="Search device, user, error, or id…">
               <span style="cursor:pointer; color:var(--accent); font-weight:600; font-size:13px;" id="btnRefresh">↻ Refresh</span>
             </div>
           </div>
@@ -471,7 +471,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
             </div>
           </div>
           <div class="app-picker-bar">
-            <input type="text" class="search" id="installedAppFilter" placeholder="Search apps by name or publisher…">
+            <input type="text" class="search" id="installedAppFilter" placeholder="Search name, publisher, or app id…">
             <div class="filter-group">
               <span class="filter-group-label">Platform</span>
               <select class="filter-select" id="installedAppPlatformFilter">
@@ -511,7 +511,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
             <div class="table-toolbar">
               <h2>Installed devices</h2>
               <div class="controls">
-                <input type="text" class="search" id="installedFilter" placeholder="Search device, user…">
+                <input type="text" class="search" id="installedFilter" placeholder="Search device, user, or id…">
                 <select class="filter-select" id="installedStateFilter">
                   <option value="">All states</option>
                 </select>
@@ -639,7 +639,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
           <div class="table-toolbar">
             <h2>Required Install</h2>
             <div class="controls">
-              <input type="text" class="search" id="requiredFilter" placeholder="Search name or publisher…">
+              <input type="text" class="search" id="requiredFilter" placeholder="Search name, publisher, or app id…">
               <select class="filter-select" id="requiredTargetFilter" title="Required assignment target">
                 <option value="allDevices" selected>All Devices</option>
                 <option value="allUsers">All Users</option>
@@ -665,7 +665,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
           <div class="table-toolbar">
             <h2>Required Uninstall</h2>
             <div class="controls">
-              <input type="text" class="search" id="uninstallFilter" placeholder="Search name or publisher…">
+              <input type="text" class="search" id="uninstallFilter" placeholder="Search name, publisher, or app id…">
               <select class="filter-select" id="uninstallPlatformFilter" title="Platform">
                 <option value="">All platforms</option>
               </select>
@@ -2057,7 +2057,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
             <div class="table-toolbar">
               <h2 id="appverTableTitle">Apps</h2>
               <div class="controls">
-                <input type="text" class="search" id="appverFilter" placeholder="Search app or publisher…">
+                <input type="text" class="search" id="appverFilter" placeholder="Search app, publisher, or app id…">
                 <label style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); cursor:pointer; white-space:nowrap;" title="Hide apps held in only one package — focus on the version sprawl">
                   <input type="checkbox" id="appverDupesOnly" checked> Only apps with duplicates
                 </label>
@@ -2854,6 +2854,87 @@ function platformFromOdataType(t) {
   return 'Other';
 }
 
+// App pickers accept a pasted Intune app id (the GUID a Defender or
+// Sentinel alert shows when it kills an install). A full id skips the
+// platform / PMPC / target filters that would otherwise hide the row.
+const APP_GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isAppGuidQuery(q) {
+  return APP_GUID_RE.test((q || '').trim());
+}
+
+function appTextHit(q, name, publisher, id) {
+  if (!q) return true;
+  return (name || '').toLowerCase().includes(q)
+    || (publisher || '').toLowerCase().includes(q)
+    || (id || '').toLowerCase().includes(q);
+}
+
+function appIdMetaHtml(id, q) {
+  if (!q || !(id || '').toLowerCase().includes(q)) return '';
+  return ` · <span style="font-family:ui-monospace,monospace;">${esc(id)}</span>`;
+}
+
+const appGuidCache = new Map();
+let appGuidSeq = 0;
+
+function mobileAppSearchRow(app) {
+  const name = app.displayName || app.id;
+  return {
+    id: app.id,
+    displayName: name,
+    name,
+    publisher: app.publisher || '',
+    platform: platformFromOdataType(app['@odata.type']),
+    runAs: runAsFromApp(app),
+    fromGuidLookup: true,
+    failedDeviceCount: null
+  };
+}
+
+// slot: { q, seq, pending, row } where row is undefined (in flight),
+// null (no such app), or a search row.
+function ensureAppGuidLookup(slot, q, alreadyLoaded, render) {
+  if (!isAppGuidQuery(q) || alreadyLoaded) {
+    slot.q = '';
+    slot.pending = false;
+    slot.row = undefined;
+    return;
+  }
+  const key = q.toLowerCase();
+  if (slot.q === key && (slot.pending || slot.row !== undefined)) return;
+  slot.q = key;
+  slot.row = undefined;
+  if (appGuidCache.has(key)) {
+    slot.pending = false;
+    slot.row = appGuidCache.get(key);
+    render();
+    return;
+  }
+  slot.pending = true;
+  const seq = ++appGuidSeq;
+  slot.seq = seq;
+  graphGet('beta/deviceAppManagement/mobileApps/' + encodeURIComponent(key))
+    .then(app => {
+      const row = mobileAppSearchRow(app);
+      appGuidCache.set(key, row);
+      if (slot.seq !== seq) return;
+      slot.pending = false;
+      slot.row = row;
+      render();
+    })
+    .catch(err => {
+      if (err && err.status === 404) appGuidCache.set(key, null);
+      if (slot.seq !== seq) return;
+      slot.pending = false;
+      slot.row = (err && err.status === 404) ? null : undefined;
+      render();
+    });
+}
+
+const failedGuidLookup = { q: '', seq: 0, pending: false, row: undefined };
+const installedGuidLookup = { q: '', seq: 0, pending: false, row: undefined };
+
 function appPortalUrl(id) {
   return `https://intune.microsoft.com/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/${encodeURIComponent(id)}`;
 }
@@ -2895,7 +2976,10 @@ function appAssignmentTableHtml(rows, mode) {
     ? `<th>App</th><th>Publisher</th><th>Platform</th><th>Context</th><th>Groups</th><th></th>`
     : `<th>App</th><th>Publisher</th><th>Platform</th><th>Context</th><th>Target</th><th></th>`;
   const body = rows.map(a => {
-    const nameLink = `<a href="${appPortalUrl(a.id)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none; font-weight:600;">${esc(a.name)}</a>`;
+    const q = (($(mode === 'uninstall' ? 'uninstallFilter' : 'requiredFilter').value) || '').trim().toLowerCase();
+    const idLine = q && (a.id || '').toLowerCase().includes(q)
+      ? `<div class="meta" style="font-family:ui-monospace,monospace;">${esc(a.id)}</div>` : '';
+    const nameLink = `<a href="${appPortalUrl(a.id)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none; font-weight:600;">${esc(a.name)}</a>${idLine}`;
     const last = mode === 'uninstall'
       ? `<td>${a.groupCount || 0}</td>`
       : `<td>${esc(targetLabel(a.targets))}</td>`;
@@ -3765,10 +3849,13 @@ function renderRequiredList() {
   let filtered = requiredApps;
   if (target) filtered = filtered.filter(a => a.targets.has(target));
   if (ctx === 'system' || ctx === 'user') filtered = filtered.filter(a => a.runAs === ctx);
+  const guid = isAppGuidQuery(q);
   if (q) {
-    filtered = filtered.filter(a =>
-      a.name.toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q)
-    );
+    filtered = filtered.filter(a => appTextHit(q, a.name, a.publisher, a.id));
+  }
+  if (guid) {
+    const exact = requiredApps.filter(a => (a.id || '').toLowerCase() === q);
+    if (exact.length) filtered = exact;
   }
   $('requiredCount').textContent = filtered.length;
   if (!filtered.length) {
@@ -3849,11 +3936,15 @@ function renderUninstallList() {
   const q = ($('uninstallFilter').value || '').trim().toLowerCase();
   const platF = $('uninstallPlatformFilter').value;
   const ctx = $('uninstallContextFilter').value;
+  const guid = isAppGuidQuery(q);
   const filtered = uninstallApps.filter(a => {
-    if (platF && a.platform !== platF) return false;
-    if (ctx === 'system' || ctx === 'user') { if (a.runAs !== ctx) return false; }
-    else if (ctx === 'unknown') { if (a.runAs) return false; }
-    if (q && !(a.name.toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q))) return false;
+    const exact = guid && (a.id || '').toLowerCase() === q;
+    if (!exact) {
+      if (platF && a.platform !== platF) return false;
+      if (ctx === 'system' || ctx === 'user') { if (a.runAs !== ctx) return false; }
+      else if (ctx === 'unknown') { if (a.runAs) return false; }
+    }
+    if (q && !appTextHit(q, a.name, a.publisher, a.id)) return false;
     return true;
   });
   $('uninstallCount').textContent = filtered.length;
@@ -3961,18 +4052,21 @@ function populateAppPlatformOptions() {
 }
 
 function applyAppFilter() {
-  const q = $('appFilter').value.toLowerCase();
+  const q = ($('appFilter').value || '').trim().toLowerCase();
+  const guid = isAppGuidQuery(q);
   const platF = $('appPlatformFilter').value;
   const includePmpc = $('includePmpcFailed').checked;
   intuneAppsFiltered = intuneApps.filter(a => {
-    if (!includePmpc && pmpcAppIds.has(a.id)) return false;
-    if (platF && platformLabel(a.platform) !== platF) return false;
-    if (q && !(
-      (a.displayName || '').toLowerCase().includes(q) ||
-      (a.publisher || '').toLowerCase().includes(q)
-    )) return false;
+    const exact = guid && (a.id || '').toLowerCase() === q;
+    if (!exact) {
+      if (!includePmpc && pmpcAppIds.has(a.id)) return false;
+      if (platF && platformLabel(a.platform) !== platF) return false;
+    }
+    if (q && !appTextHit(q, a.displayName, a.publisher, a.id)) return false;
     return true;
   });
+  const loaded = intuneApps.some(a => (a.id || '').toLowerCase() === q);
+  ensureAppGuidLookup(failedGuidLookup, q, loaded, renderAppList);
   renderAppList();
 }
 
@@ -3987,20 +4081,36 @@ function platformLabel(p) {
 }
 
 function renderAppList() {
-  if (!intuneAppsFiltered.length) {
-    $('appList').innerHTML = '<div class="loading">No apps with failed installs found.</div>';
+  const q = ($('appFilter').value || '').trim().toLowerCase();
+  const extra = failedGuidLookup.row && failedGuidLookup.q === q
+    && !intuneAppsFiltered.some(a => a.id === failedGuidLookup.row.id)
+    ? [failedGuidLookup.row] : [];
+  const rows = extra.concat(intuneAppsFiltered);
+  if (!rows.length) {
+    if (isAppGuidQuery(q) && failedGuidLookup.q === q && failedGuidLookup.pending) {
+      $('appList').innerHTML = '<div class="loading">Looking up app id…</div>';
+    } else if (isAppGuidQuery(q) && failedGuidLookup.q === q && failedGuidLookup.row === null) {
+      $('appList').innerHTML = `<div class="loading">No Intune app with id ${esc(q)}.</div>`;
+    } else if (isAppGuidQuery(q) && failedGuidLookup.q === q && failedGuidLookup.row === undefined && !failedGuidLookup.pending) {
+      $('appList').innerHTML = `<div class="loading">Could not look up app id ${esc(q)}.</div>`;
+    } else {
+      $('appList').innerHTML = '<div class="loading">No apps with failed installs found.</div>';
+    }
     return;
   }
-  $('appList').innerHTML = intuneAppsFiltered.map(a => {
+  $('appList').innerHTML = rows.map(a => {
     const plat = platformLabel(a.platform);
     const meta = [esc(a.publisher) || '—', plat !== '—' ? esc(plat) : null].filter(Boolean).join(' · ');
+    const idBit = appIdMetaHtml(a.id, q);
+    const lookupBit = a.fromGuidLookup ? ' · not in the failure summary — open install status' : '';
+    const count = a.fromGuidLookup ? '' : `${a.failedDeviceCount ?? ''} failed`;
     return `
     <div class="app-row" data-id="${esc(a.id)}">
       <div style="flex:1; min-width:0;">
         <div class="name">${esc(a.displayName)}</div>
-        <div class="meta">${meta}</div>
+        <div class="meta">${meta}${idBit}${lookupBit}</div>
       </div>
-      <div class="pub-small" style="min-width:90px; text-align:right;">${a.failedDeviceCount ?? ''} failed</div>
+      <div class="pub-small" style="min-width:90px; text-align:right;">${count}</div>
       <div class="pub-small">→</div>
     </div>`;
   }).join('');
@@ -4009,7 +4119,8 @@ function renderAppList() {
 $('appList').addEventListener('click', e => {
   const row = e.target.closest('.app-row');
   if (!row) return;
-  const app = intuneApps.find(a => a.id === row.dataset.id);
+  const app = intuneApps.find(a => a.id === row.dataset.id)
+    || (failedGuidLookup.row && failedGuidLookup.row.id === row.dataset.id ? failedGuidLookup.row : null);
   if (app) selectApp(app);
 });
 
@@ -4293,15 +4404,26 @@ function renderFailedKPIs() {
   $('kUsers').textContent = new Set(failedRows.filter(fiIsFailed).map(r => r.UserPrincipalName).filter(Boolean)).size;
 }
 
+function matchedIdHtml(q, ids) {
+  if (!q) return '';
+  const hit = ids.find(id => id && String(id).toLowerCase().includes(q));
+  return hit ? `<div class="meta" style="font-family:ui-monospace,monospace;">${esc(hit)}</div>` : '';
+}
+
+function failedRowMatches(q, r) {
+  if (!q) return true;
+  return (r.DeviceName || '').toLowerCase().includes(q)
+      || (r.UserPrincipalName || '').toLowerCase().includes(q)
+      || (r.UserName || '').toLowerCase().includes(q)
+      || (r.DeviceId || '').toLowerCase().includes(q)
+      || (r.UserId || '').toLowerCase().includes(q)
+      || String(r.ErrorCode || '').includes(q)
+      || String(r.HexErrorCode || '').toLowerCase().includes(q);
+}
+
 function renderFailed() {
-  const q = $('failedFilter').value.toLowerCase();
-  let filtered = failedRows.filter(r => {
-    if (!q) return true;
-    return (r.DeviceName || '').toLowerCase().includes(q)
-        || (r.UserPrincipalName || '').toLowerCase().includes(q)
-        || String(r.ErrorCode || '').includes(q)
-        || String(r.HexErrorCode || '').toLowerCase().includes(q);
-  });
+  const q = ($('failedFilter').value || '').trim().toLowerCase();
+  let filtered = failedRows.filter(r => failedRowMatches(q, r));
   // Stash flat rows so the AI-analyze click resolves in both view modes
   window.__failedFiltered = filtered;
 
@@ -4348,7 +4470,7 @@ function renderFailed() {
         <td class="app-name"><span style="display:inline-block; width:14px; color:var(--muted);">${open ? '▾' : '▸'}</span>${esc(selectedApp.displayName) || '—'}</td>
         <td class="version">${esc(g.latest.AppVersion) || '—'}</td>
         <td><span class="badge platform-badge">${esc(g.latest.Platform) || '—'}</span></td>
-        <td style="font-weight:600;">${esc(g.latest.DeviceName) || '—'}</td>
+        <td style="font-weight:600;">${esc(g.latest.DeviceName) || '—'}${matchedIdHtml(q, [g.latest.DeviceId, ...g.rows.map(r => r.UserId)])}</td>
         <td class="pub">${g.rows.length} session${g.rows.length === 1 ? '' : 's'} · ${g.installed}✓ ${g.failed}✗</td>
         <td>${fiVerdictBadge(g)}</td>
         ${latestFail ? errCellFor(latestFail) : '<td class="err-code">—</td>'}
@@ -4383,7 +4505,7 @@ function renderFailed() {
         <td class="app-name">${esc(selectedApp.displayName) || '—'}</td>
         <td class="version">${esc(r.AppVersion) || '—'}</td>
         <td><span class="badge platform-badge">${esc(r.Platform) || '—'}</span></td>
-        <td>${esc(r.DeviceName) || '—'}</td>
+        <td>${esc(r.DeviceName) || '—'}${matchedIdHtml(q, [r.DeviceId, r.UserId])}</td>
         <td class="pub">${esc(r.UserPrincipalName) || '—'}</td>
         <td>${fiStateBadge(r)}</td>
         ${errCellFor(r)}
@@ -4547,38 +4669,56 @@ function populateInstalledAppPlatformOptions() {
 }
 
 function applyInstalledAppFilter() {
-  const q = $('installedAppFilter').value.toLowerCase();
+  const q = ($('installedAppFilter').value || '').trim().toLowerCase();
+  const guid = isAppGuidQuery(q);
   const platF = $('installedAppPlatformFilter').value;
   const includePmpc = $('includePmpcInstalled').checked;
   installedAppsFiltered = installedApps.filter(a => {
-    if (installedZeroFilter && installedZeroSet && !installedZeroSet.has(a.id)) return false;
-    if (!includePmpc && pmpcAppIds.has(a.id)) return false;
-    if (platF && platformLabel(a.platform) !== platF) return false;
-    if (q && !(
-      (a.displayName || '').toLowerCase().includes(q) ||
-      (a.publisher || '').toLowerCase().includes(q)
-    )) return false;
+    const exact = guid && (a.id || '').toLowerCase() === q;
+    if (!exact) {
+      if (installedZeroFilter && installedZeroSet && !installedZeroSet.has(a.id)) return false;
+      if (!includePmpc && pmpcAppIds.has(a.id)) return false;
+      if (platF && platformLabel(a.platform) !== platF) return false;
+    }
+    if (q && !appTextHit(q, a.displayName, a.publisher, a.id)) return false;
     return true;
   });
   installedAppsPage = 1;
+  const loaded = installedApps.some(a => (a.id || '').toLowerCase() === q);
+  ensureAppGuidLookup(installedGuidLookup, q, loaded, renderInstalledAppList);
   renderInstalledAppList();
 }
 
 function renderInstalledAppList() {
-  const total = installedAppsFiltered.length;
+  const q = ($('installedAppFilter').value || '').trim().toLowerCase();
+  const extra = installedGuidLookup.row && installedGuidLookup.q === q
+    && !installedAppsFiltered.some(a => a.id === installedGuidLookup.row.id)
+    ? [installedGuidLookup.row] : [];
+  const merged = extra.concat(installedAppsFiltered);
+  const total = merged.length;
   if (!total) {
-    $('installedAppList').innerHTML = '<div class="loading">No apps found.</div>';
+    if (isAppGuidQuery(q) && installedGuidLookup.q === q && installedGuidLookup.pending) {
+      $('installedAppList').innerHTML = '<div class="loading">Looking up app id…</div>';
+    } else if (isAppGuidQuery(q) && installedGuidLookup.q === q && installedGuidLookup.row === null) {
+      $('installedAppList').innerHTML = `<div class="loading">No Intune app with id ${esc(q)}.</div>`;
+    } else if (isAppGuidQuery(q) && installedGuidLookup.q === q && installedGuidLookup.row === undefined && !installedGuidLookup.pending) {
+      $('installedAppList').innerHTML = `<div class="loading">Could not look up app id ${esc(q)}.</div>`;
+    } else {
+      $('installedAppList').innerHTML = '<div class="loading">No apps found.</div>';
+    }
     $('installedAppsPager').innerHTML = '';
     return;
   }
   const totalPages = Math.max(1, Math.ceil(total / INSTALLED_PAGE_SIZE));
   if (installedAppsPage > totalPages) installedAppsPage = totalPages;
   const start = (installedAppsPage - 1) * INSTALLED_PAGE_SIZE;
-  const slice = installedAppsFiltered.slice(start, start + INSTALLED_PAGE_SIZE);
+  const slice = merged.slice(start, start + INSTALLED_PAGE_SIZE);
 
   $('installedAppList').innerHTML = slice.map(a => {
     const plat = platformLabel(a.platform);
     let meta = [esc(a.publisher) || '—', plat !== '—' ? esc(plat) : null].filter(Boolean).join(' · ');
+    meta += appIdMetaHtml(a.id, q);
+    if (a.fromGuidLookup) meta += ' · not in the assigned-app list';
     const ctx = a.runAs ? contextBadgeHtml(a.runAs) : '';
     if (ctx) meta += ` · ${ctx}`;
     if (installedZeroFilter && a.created) {
@@ -4624,7 +4764,8 @@ function renderInstalledAppsPager(totalPages, total) {
 $('installedAppList').addEventListener('click', e => {
   const row = e.target.closest('.app-row');
   if (!row) return;
-  const app = installedApps.find(a => a.id === row.dataset.id);
+  const app = installedApps.find(a => a.id === row.dataset.id)
+    || (installedGuidLookup.row && installedGuidLookup.row.id === row.dataset.id ? installedGuidLookup.row : null);
   if (app) selectAppInstalled(app);
 });
 
@@ -4715,7 +4856,7 @@ async function loadInstalled() {
       top: 1000, skip: 0,
       select: ['ApplicationId', 'AppVersion', 'DeviceId', 'DeviceName',
                'InstallState', 'LastModifiedDateTime', 'Platform',
-               'UserName', 'UserPrincipalName'],
+               'UserName', 'UserId', 'UserPrincipalName'],
       orderBy: [], search: '',
       filter: `(ApplicationId eq '${selectedApp.id}')`
     };
@@ -4746,13 +4887,18 @@ function populateInstalledStateOptions() {
 }
 
 function renderInstalled() {
-  const q = $('installedFilter').value.toLowerCase();
+  const q = ($('installedFilter').value || '').trim().toLowerCase();
   const stateF = $('installedStateFilter').value;
+  const guid = isAppGuidQuery(q);
   let filtered = installedRows.filter(r => {
-    if (stateF && r.InstallState !== stateF) return false;
+    const idHit = guid && ((r.DeviceId || '').toLowerCase() === q || (r.UserId || '').toLowerCase() === q);
+    if (stateF && !idHit && r.InstallState !== stateF) return false;
     if (!q) return true;
     return (r.DeviceName || '').toLowerCase().includes(q)
-        || (r.UserPrincipalName || '').toLowerCase().includes(q);
+        || (r.UserPrincipalName || '').toLowerCase().includes(q)
+        || (r.UserName || '').toLowerCase().includes(q)
+        || (r.DeviceId || '').toLowerCase().includes(q)
+        || (r.UserId || '').toLowerCase().includes(q);
   });
   filtered.sort((a, b) => {
     const va = (a[installedSortKey] ?? '').toString().toLowerCase();
@@ -4768,7 +4914,7 @@ function renderInstalled() {
   } else {
     tbody.innerHTML = filtered.map(r => `
       <tr>
-        <td>${esc(r.DeviceName) || '—'}</td>
+        <td>${esc(r.DeviceName) || '—'}${matchedIdHtml(q, [r.DeviceId, r.UserId])}</td>
         <td class="pub">${esc(r.UserPrincipalName) || '—'}</td>
         <td class="version">${esc(r.AppVersion) || '—'}</td>
         <td>${esc(r.InstallState) || '—'}</td>
@@ -7601,13 +7747,18 @@ function renderAppverTab() {
 function applyAppverFilter() {
   const dupesOnly = $('appverDupesOnly').checked;
   const q = ($('appverFilter').value || '').toLowerCase().trim();
+  const guid = isAppGuidQuery(q);
   appverFiltered = appverApps.filter(a => {
-    if (dupesOnly && a.versionCount <= 1) return false;
-    if (appverTileFilter === 'multi' && a.versionCount <= 1) return false;
-    if (appverTileFilter === 'surplus' && a.surplus <= 0) return false;
-    if (appverTileFilter === 'unassigned' && a.unassignedCount <= 0) return false;
+    const exact = guid && (a.packages || []).some(p => (p.id || '').toLowerCase() === q);
+    if (!exact) {
+      if (dupesOnly && a.versionCount <= 1) return false;
+      if (appverTileFilter === 'multi' && a.versionCount <= 1) return false;
+      if (appverTileFilter === 'surplus' && a.surplus <= 0) return false;
+      if (appverTileFilter === 'unassigned' && a.unassignedCount <= 0) return false;
+    }
     if (!q) return true;
-    return (a.app || '').toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q);
+    if ((a.app || '').toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q)) return true;
+    return (a.packages || []).some(p => (p.id || '').toLowerCase().includes(q));
   });
   sortAppverRows();
   renderAppverRows();
@@ -7643,8 +7794,11 @@ function renderAppverRows() {
     const unCell = a.unassignedCount > 0
       ? `<td style="font-weight:700; color:var(--accent); background:var(--accent-soft);">${a.unassignedCount}</td>`
       : `<td>0</td>`;
+    const q = ($('appverFilter').value || '').toLowerCase().trim();
+    const hitPkg = q && (a.packages || []).find(p => (p.id || '').toLowerCase().includes(q));
+    const idLine = hitPkg ? `<div class="meta" style="font-family:ui-monospace,monospace;">${esc(hitPkg.id)}</div>` : '';
     return `<tr style="cursor:pointer;" data-appver-key="${esc(a.key)}">
-      <td>${esc(a.app)}</td>
+      <td>${esc(a.app)}${idLine}</td>
       <td>${esc(a.publisher) || '—'}</td>
       ${appverVerCell(a.versionCount)}
       <td class="version">${esc(a.newest) || '—'}</td>
