@@ -5957,6 +5957,37 @@ function difficultyName(n) {
   return 'Extremely hard';
 }
 
+function difficultyTone(n) {
+  if (n <= 4) return { color: '#22C55E', ink: '#052E16', band: 'easy', heading: 'Do these first' };
+  if (n <= 6) return { color: '#EAB308', ink: '#422006', band: 'moderate', heading: 'Schedule these' };
+  if (n <= 8) return { color: '#F97316', ink: '#431407', band: 'hard', heading: 'Plan these' };
+  return { color: '#EF4444', ink: '#450A0A', band: 'library', heading: 'Leave these to the products that ship them' };
+}
+
+function prettyProduct(name) {
+  const original = String(name || '').trim();
+  if (!original) return original;
+  if (/^xz(utils)?$/i.test(original.replace(/[\s._-]+/g, ''))) return 'xz utils';
+  const known = {
+    'asp.net': 'ASP.NET', 'aspnet': 'ASP.NET', '.net': '.NET', 'net': '.NET',
+    'en-us': 'en-US', 'en-gb': 'en-GB', 'x64': 'x64', 'x86': 'x86',
+    'webview2': 'WebView2', 'litedb': 'LiteDB', 'openssl': 'OpenSSL'
+  };
+  const small = new Set(['for', 'the', 'and', 'of', 'to', 'a', 'in', 'on']);
+  const words = original.replace(/_/g, ' ').replace(/\s+/g, ' ').trim().split(' ');
+  const out = words.map((w, i) => {
+    const key = w.toLowerCase();
+    if (known[key]) return known[key];
+    if (key === '-' || key === '–') return '—';
+    if (/[A-Z]/.test(w) && /[a-z]/.test(w)) return w;
+    const cased = w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+    if (i > 0 && small.has(key)) return key;
+    return cased;
+  });
+  const s = out.join(' ');
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
 function isBundledComponent(name) {
   const raw = String(name || '').toLowerCase().trim();
   const flat = raw.replace(/[\s._-]+/g, '');
@@ -6102,15 +6133,21 @@ function buildOverviewFixes(base, scan) {
   for (const d of driftItems) {
     if (!(d.driftPct > 20) || !(d.driftedDevices > 0)) continue;
     const pct = d.driftPct.toFixed(0);
-    const bundled = isBundledComponent(d.name) || d.driftPct > 50 || (d.versionCount || 0) > 3;
-    if (bundled) {
+    const name = prettyProduct(d.name);
+    const versions = d.versionCount ? `${d.versionCount} versions` : 'several versions';
+    if (isBundledComponent(d.name)) {
       drift.push(overviewFix(d.driftedDevices, 'drift',
-        `Leave ${d.name} to the products that ship it`,
-        `${pct}% of installs (${nDev(d.driftedDevices)}) are not on the most common version. ${d.name} is a component copied inside other software, including Microsoft Office. There is no Intune package that patches it on its own. The version moves when those products are updated.`,
+        `Leave ${name} to the products that ship it`,
+        `${pct}% of installs (${nDev(d.driftedDevices)}) are not on the most common version. ${name} is a component copied inside other software, including Microsoft Office. There is no Intune package that patches it on its own. The version moves when those products are updated.`,
         10));
+    } else if (d.driftPct > 50 || (d.versionCount || 0) > 3) {
+      drift.push(overviewFix(d.driftedDevices, 'drift',
+        `Standardize ${name}`,
+        `${pct}% of installs (${nDev(d.driftedDevices)}) are off the most common version, across ${versions}. This is the product itself, spread across the estate. It is not a library copied inside Microsoft Office.`,
+        7));
     } else {
       drift.push(overviewFix(d.driftedDevices, 'drift',
-        `Require one version of ${d.name}`,
+        `Require one version of ${name}`,
         `${pct}% of installs (${nDev(d.driftedDevices)}) are off the most common version, and that version already covers most devices. Supersede or require the current package.`,
         4));
     }
@@ -6192,34 +6229,90 @@ function openOverviewReport() {
   if (!overviewReport || !overviewReport.items.length) return;
   const who = ($('userName') && $('userName').textContent) || 'Signed-in tenant';
   const when = overviewReport.when.toLocaleString();
+  const items = overviewReport.items;
+  const counts = { easy: 0, moderate: 0, hard: 0, library: 0 };
+  items.forEach(s => { counts[difficultyTone(s.difficulty).band]++; });
+  const total = items.length || 1;
+  const mix = [['#22C55E', counts.easy], ['#EAB308', counts.moderate], ['#F97316', counts.hard], ['#EF4444', counts.library]]
+    .filter(([, n]) => n > 0)
+    .map(([color, n]) => `<span style="width:${(n / total * 100).toFixed(2)}%;background:${color}"></span>`)
+    .join('');
   const skipped = overviewReport.skipped.length
     ? `<p class="note">These checks did not return data: ${esc(overviewReport.skipped.join(', '))}.</p>`
     : '';
-  const cards = overviewReport.items.map((s, i) => `
-    <section class="card">
-      <div class="kicker">${i + 1} · Difficulty ${s.difficulty} of 10 · ${esc(difficultyName(s.difficulty))} · ${esc(s.scope)}</div>
-      <h2>${esc(s.title)}</h2>
-      <p>${esc(s.detail)}</p>
-    </section>`).join('');
+  const order = ['easy', 'moderate', 'hard', 'library'];
+  const sections = order.map(band => {
+    const group = items.map((s, i) => ({ s, i })).filter(x => difficultyTone(x.s.difficulty).band === band);
+    if (!group.length) return '';
+    const tone = difficultyTone(group[0].s.difficulty);
+    const cards = group.map(({ s, i }) => `
+      <article class="card">
+        <div class="card-top">
+          <span class="num" style="background:${tone.color};color:${tone.ink}">${i + 1}</span>
+          <span class="chip" style="background:${tone.color};color:${tone.ink}">${s.difficulty} · ${esc(difficultyName(s.difficulty))}</span>
+          <span class="scope">${esc(s.scope)}</span>
+        </div>
+        <h3>${esc(s.title)}</h3>
+        <p>${esc(s.detail)}</p>
+      </article>`).join('');
+    return `<section class="band">
+      <h2><span class="swatch" style="background:${tone.color}"></span>${esc(tone.heading)} <span class="count">${group.length}</span></h2>
+      ${cards}
+    </section>`;
+  }).join('');
   const html = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Intune recommendations</title>
 <style>
-  @page { size: A4; margin: 16mm; }
-  body { font-family: "Segoe UI", sans-serif; color: #1c1c1c; margin: 0; }
-  h1 { font-size: 22px; margin: 0 0 6px; }
-  h2 { font-size: 15px; margin: 4px 0 6px; }
-  .note, .kicker { color: #555; font-size: 12px; }
-  .card { border: 1px solid #ddd; border-radius: 8px; padding: 12px 14px; margin: 10px 0; page-break-inside: avoid; }
-  p { margin: 0; line-height: 1.45; }
-  .screen { margin-top: 18px; }
-  @media print { .screen { display: none; } }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; box-sizing: border-box; }
+  @page { size: A4; margin: 0; }
+  html, body { margin: 0; background: #0F172A; color: #F1F5F9; font-family: "Segoe UI", sans-serif; }
+  body { padding: 14mm 14mm 16mm; }
+  .accent { height: 6px; border-radius: 99px; background: linear-gradient(90deg, #3B82F6, #22C55E 40%, #EAB308 65%, #F97316 82%, #EF4444); margin-bottom: 18px; }
+  .kicker { color: #3B82F6; font-size: 12px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; margin: 0 0 6px; }
+  h1 { font-size: 32px; line-height: 1.1; margin: 0 0 8px; }
+  .meta { color: #94A3B8; font-size: 13px; margin: 0; }
+  .hero { display: flex; gap: 22px; align-items: center; margin: 22px 0 12px; }
+  .score { width: 128px; height: 128px; border-radius: 50%; background: #1E293B; border: 10px solid #22C55E; display: flex; flex-direction: column; align-items: center; justify-content: center; flex: none; }
+  .score b { font-size: 36px; line-height: 1; color: #22C55E; }
+  .score span { font-size: 10px; color: #94A3B8; letter-spacing: .04em; text-transform: uppercase; margin-top: 4px; }
+  .mix { display: flex; height: 14px; border-radius: 99px; overflow: hidden; background: #1E293B; margin: 0 0 16px; }
+  .mix span { display: block; height: 14px; }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; flex: 1; }
+  .kpi { background: #1E293B; border-radius: 12px; padding: 12px 14px; border-top: 4px solid #22C55E; }
+  .kpi b { display: block; font-size: 28px; line-height: 1; }
+  .kpi span { color: #94A3B8; font-size: 12px; }
+  .note { color: #94A3B8; font-size: 12px; line-height: 1.45; }
+  .band { margin-top: 18px; }
+  .band h2 { font-size: 16px; margin: 0 0 8px; display: flex; align-items: center; gap: 8px; break-after: avoid; page-break-after: avoid; }
+  .swatch { width: 10px; height: 10px; border-radius: 99px; display: inline-block; }
+  .count { color: #94A3B8; font-weight: 500; }
+  .card { background: #1E293B; border-radius: 12px; padding: 12px 14px; margin: 8px 0; break-inside: avoid; page-break-inside: avoid; }
+  .card-top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .num, .chip { font-size: 11px; font-weight: 700; border-radius: 99px; padding: 3px 8px; }
+  .scope { margin-left: auto; color: #94A3B8; font-size: 12px; }
+  h3 { font-size: 15px; margin: 0 0 4px; }
+  .card p { margin: 0; color: #CBD5E1; font-size: 13px; line-height: 1.45; }
+  .banner { margin-top: 18px; background: #1E293B; border-radius: 12px; padding: 12px 14px; color: #F1F5F9; font-size: 13px; }
+  @media print { .banner { display: none; } }
 </style></head><body>
-  <h1>Intune recommendations</h1>
-  <p class="note">Prepared for approval or for the customer to action. Signed in as ${esc(who)}. ${esc(when)}. Nothing in the tenant was changed.</p>
-  <p class="note">Difficulty runs from 1 (very easy and fast) to 10 (extremely hard). A 10 is usually a component that ships inside another product, such as OpenSSL inside Microsoft Office. Do not open a project to patch that component by itself.</p>
+  <div class="accent"></div>
+  <p class="kicker">Intune recommendations</p>
+  <h1>What to approve</h1>
+  <p class="meta">Signed in as ${esc(who)}. ${esc(when)}. Nothing in the tenant was changed. Difficulty runs from 1, very easy and fast, to 10, extremely hard.</p>
+  <div class="hero">
+    <div class="score"><b>${counts.easy}</b><span>do first</span></div>
+    <div class="kpis">
+      <div class="kpi" style="border-top-color:#22C55E"><b style="color:#22C55E">${counts.easy}</b><span>Easy, 1 to 4</span></div>
+      <div class="kpi" style="border-top-color:#EAB308"><b style="color:#EAB308">${counts.moderate}</b><span>Moderate, 5 to 6</span></div>
+      <div class="kpi" style="border-top-color:#F97316"><b style="color:#F97316">${counts.hard}</b><span>Hard, 7 to 8</span></div>
+      <div class="kpi" style="border-top-color:#EF4444"><b style="color:#EF4444">${counts.library}</b><span>Libraries, 9 to 10</span></div>
+    </div>
+  </div>
+  <div class="mix">${mix}</div>
+  <p class="note">Start with the green items. A red item is a component copied inside other software, such as OpenSSL inside Microsoft Office. Do not open a project to patch that component by itself. Orange items are real products with versions spread across the estate.</p>
   ${skipped}
-  ${cards}
-  <p class="note screen">In the print dialog, choose Save as PDF.</p>
+  ${sections}
+  <p class="banner">In the print dialog, choose Save as PDF and turn on Background graphics so the colors print.</p>
 </body></html>`;
   const w = window.open('', '_blank');
   if (!w) {
@@ -6230,7 +6323,7 @@ function openOverviewReport() {
   w.document.write(html);
   w.document.close();
   w.focus();
-  setTimeout(() => { try { w.print(); } catch (e) { /* the report is still open */ } }, 300);
+  setTimeout(() => { try { w.print(); } catch (e) { /* the report is still open */ } }, 400);
 }
 
 async function runOverviewScan() {
