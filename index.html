@@ -395,7 +395,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
       </div><!-- /intuneSubFailed -->
 
       <div id="intuneSubOverview">
-        <div class="tab-hint">Tenant health summary for customer-review meetings — totals, refresh attention, top failures, top drift. Auto-loaded on sign-in.</div>
+        <div class="tab-hint">Tenant health summary for customer-review meetings — totals, refresh attention, top failures, top drift. Scan Intune builds a top 10 list of what to fix. Auto-loaded on sign-in.</div>
         <div id="overviewLoading" class="loading" style="padding:24px;">Loading overview…</div>
         <div id="overviewError"></div>
         <div id="overviewContent" style="display:none;">
@@ -450,6 +450,28 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
                 <tbody id="ovDriftList"></tbody>
               </table>
             </div>
+          </div>
+
+          <div class="table-card" style="margin-top:16px;">
+            <div class="table-toolbar">
+              <h2>Top 10 to fix</h2>
+              <div class="controls">
+                <span id="ovScanStatus" style="color:var(--muted); font-size:12px;"></span>
+                <button class="btn btn-ghost" id="btnOvScan" type="button">Scan Intune</button>
+              </div>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:36px;">#</th>
+                  <th>Fix</th>
+                  <th style="width:140px;">Affected</th>
+                </tr>
+              </thead>
+              <tbody id="ovSuggestions">
+                <tr><td colspan="3" class="empty">Run Scan Intune. It checks install failures, Windows 10, stale devices, version drift, BitLocker keys, Secure Boot, management certificates, low disk, Autopilot, and the compliance default, then lists the 10 largest fixes.</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </div><!-- /intuneSubOverview -->
@@ -5797,6 +5819,8 @@ function switchSubtab(name) {
 // ============================================================
 let overviewLoaded = false;
 let overviewLoading = false;
+let overviewScanBase = { win10: 0, stale: 0, failedRows: [], driftItems: [] };
+let ovScanRunning = false;
 
 async function loadOverview() {
   if (overviewLoading || overviewLoaded) return;
@@ -5814,6 +5838,10 @@ async function loadOverview() {
     select: ['DisplayName', 'Publisher', 'Platform', 'FailedDeviceCount', 'ApplicationId']
   };
 
+  let win10 = 0, stale = 0;
+  let failedRowsOv = [];
+  let driftItems = [];
+
   const [hwAll, failedRaw, driftJson] = await Promise.all([
     graphGetAll(`beta/deviceManagement/managedDevices?$select=${hwSelect}`)
       .catch(e => { console.warn('Overview: hardware fetch failed', e.message || e); return null; }),
@@ -5825,7 +5853,7 @@ async function loadOverview() {
 
   // Hardware aggregates
   if (hwAll) {
-    let win10 = 0, win11 = 0, stale = 0, attention = 0;
+    let win11 = 0, attention = 0;
     const platCounts = {};
     for (const d of hwAll) {
       const ov = d.osVersion || '';
@@ -5859,7 +5887,8 @@ async function loadOverview() {
     const totalFailedDevices = rows.reduce((s, r) => s + (Number(r.FailedDeviceCount) || 0), 0);
     $('ovFailedApps').textContent = rows.length;
     $('ovFailedAppsSub').textContent = `${totalFailedDevices} failed devices total`;
-    const top5 = rows.slice().sort((a, b) => (b.FailedDeviceCount || 0) - (a.FailedDeviceCount || 0)).slice(0, 5);
+    failedRowsOv = rows.slice().sort((a, b) => (Number(b.FailedDeviceCount) || 0) - (Number(a.FailedDeviceCount) || 0));
+    const top5 = failedRowsOv.slice(0, 5);
     $('ovFailedAppsList').innerHTML = top5.length
       ? top5.map(r => `<tr data-overview-jump="failed" style="cursor:pointer;" title="Open Failed Install"><td>${esc(r.DisplayName)}</td><td>${esc(r.Publisher) || '—'}</td><td>${r.FailedDeviceCount}</td></tr>`).join('')
       : '<tr><td colspan="3" class="empty">No apps with failures.</td></tr>';
@@ -5894,6 +5923,7 @@ async function loadOverview() {
     const overTwenty = drifted.filter(d => d.driftPct > 20).length;
     $('ovDrift').textContent = overTwenty;
     $('ovDriftSub').textContent = `${drifted.length} unique components scanned`;
+    driftItems = drifted;
     const top5 = drifted.filter(d => d.driftPct > 0).sort((a, b) => b.driftPct - a.driftPct).slice(0, 5);
     $('ovDriftList').innerHTML = top5.length
       ? top5.map(d => `<tr data-overview-jump="drift" style="cursor:pointer;" title="Open Drift & Compliance"><td>${esc(d.name)}</td><td>${d.driftPct.toFixed(1)}%</td><td>${d.driftedDevices}</td></tr>`).join('')
@@ -5904,11 +5934,243 @@ async function loadOverview() {
     $('ovDriftList').innerHTML = '<tr><td colspan="3" class="empty">Defender data unavailable.</td></tr>';
   }
 
+  overviewScanBase = { win10, stale, failedRows: failedRowsOv, driftItems };
+
   overviewLoaded = true;
   overviewLoading = false;
   $('overviewLoading').style.display = 'none';
   $('overviewContent').style.display = '';
 }
+
+function nDev(n) {
+  return `${n} device${n === 1 ? '' : 's'}`;
+}
+
+function overviewFix(score, jump, title, detail, scope, query) {
+  return { score, jump, title, detail, scope: scope || nDev(score), query: query || '' };
+}
+
+async function collectOverviewScan() {
+  const select = 'id,isEncrypted,azureADDeviceId,managementCertificateExpirationDate,freeStorageSpaceInBytes';
+  const filter = encodeURIComponent("operatingSystem eq 'Windows'");
+  const basePath = `beta/deviceManagement/managedDevices?$select=${select}&$filter=${filter}`;
+  const skipped = [];
+  const [devices, keys, autopilot, settings] = await Promise.all([
+    graphGetAll(basePath + '&$expand=deviceHealthAttestationState').catch(e => {
+      console.warn('Scan: device health expand failed', e.message || e);
+      return graphGetAll(basePath).catch(err => {
+        console.warn('Scan: Windows devices failed', err.message || err);
+        skipped.push('Windows device details');
+        return null;
+      });
+    }),
+    graphGetAll('v1.0/informationProtection/bitlocker/recoveryKeys').catch(e => {
+      console.warn('Scan: BitLocker keys failed', e.message || e);
+      skipped.push('BitLocker recovery keys');
+      return null;
+    }),
+    graphGetAll('beta/deviceManagement/windowsAutopilotDeviceIdentities?$select=id,managedDeviceId,deploymentProfileAssignmentStatus').catch(e => {
+      console.warn('Scan: Autopilot failed', e.message || e);
+      skipped.push('Autopilot');
+      return null;
+    }),
+    graphGet('beta/deviceManagement/settings').catch(e => {
+      console.warn('Scan: compliance setting failed', e.message || e);
+      skipped.push('compliance default');
+      return null;
+    })
+  ]);
+
+  const out = {
+    skipped,
+    keyGap: 0,
+    notEncrypted: 0,
+    certBroken: 0,
+    certRisk: 0,
+    diskLow: 0,
+    secureBootOff: 0,
+    orphans: 0,
+    noProfile: 0,
+    unsafeDefault: false,
+    windows: 0
+  };
+  const ids = new Set();
+  let sawSecureBoot = false;
+  if (devices) {
+  out.windows = devices.length;
+  devices.forEach(d => ids.add(d.id));
+  const keyCount = new Map();
+  if (keys) {
+    for (const k of keys) {
+      const id = (k.deviceId || '').toLowerCase();
+      if (id) keyCount.set(id, (keyCount.get(id) || 0) + 1);
+    }
+  }
+  const now = Date.now();
+  const oneGb = 1024 * 1024 * 1024;
+  for (const d of devices) {
+    if (keys) {
+      if (d.isEncrypted) {
+        const n = keyCount.get((d.azureADDeviceId || '').toLowerCase()) || 0;
+        if (!n) out.keyGap++;
+      } else {
+        out.notEncrypted++;
+      }
+    }
+    const exp = d.managementCertificateExpirationDate ? new Date(d.managementCertificateExpirationDate) : null;
+    if (exp && exp.getUTCFullYear() > 1900) {
+      const days = Math.floor((exp.getTime() - now) / 86400000);
+      if (days < 0) out.certBroken++;
+      else if (days <= CERT_EXPIRING_DAYS) out.certRisk++;
+    }
+    const free = d.freeStorageSpaceInBytes || 0;
+    if (free > 0 && free < oneGb) out.diskLow++;
+    const dha = d.deviceHealthAttestationState;
+    if (dha && dha.secureBoot != null && dha.secureBoot !== '') {
+      sawSecureBoot = true;
+      if (parseSecureBootFlag(dha.secureBoot) === 'disabled') out.secureBootOff++;
+    }
+  }
+  }
+  if (devices && !sawSecureBoot) skipped.push('Secure Boot');
+  if (autopilot) {
+    for (const ap of autopilot) {
+      if (devices && ap.managedDeviceId && !ids.has(ap.managedDeviceId)) out.orphans++;
+      if (String(ap.deploymentProfileAssignmentStatus || '').toLowerCase().startsWith('notassigned')) out.noProfile++;
+    }
+  }
+  out.unsafeDefault = !!(settings && settings.secureByDefault === false);
+  return out;
+}
+
+function buildOverviewFixes(base, scan) {
+  const items = [];
+  const { win10, stale, failedRows, driftItems } = base;
+  if (win10 > 0) {
+    items.push(overviewFix(win10, 'hardware',
+      `Upgrade or replace ${nDev(win10)} still on Windows 10`,
+      'Windows 10 is past end of support.'));
+  }
+  if (stale > 0) {
+    items.push(overviewFix(stale, 'hardware',
+      `Retire ${nDev(stale)} that have not synced in 90 days`,
+      'A device that never checks in still counts as managed.'));
+  }
+  const apps = [];
+  for (const r of failedRows) {
+    const n = Number(r.FailedDeviceCount) || 0;
+    if (n <= 0) continue;
+    const who = r.Publisher ? `${r.Publisher}. ` : '';
+    apps.push(overviewFix(n, 'failed',
+      `Fix the install of ${r.DisplayName}`,
+      `${who}Open the app and read the error. A Defender kill of the install script shows up there.`,
+      nDev(n), r.ApplicationId || ''));
+  }
+  apps.sort((a, b) => b.score - a.score);
+  const drift = [];
+  for (const d of driftItems) {
+    if (!(d.driftPct > 20) || !(d.driftedDevices > 0)) continue;
+    drift.push(overviewFix(d.driftedDevices, 'drift',
+      `Move ${d.name} onto one version`,
+      `${d.driftPct.toFixed(0)}% of installs are off the most common version.`));
+  }
+  drift.sort((a, b) => b.score - a.score);
+  if (scan.keyGap > 0) {
+    items.push(overviewFix(scan.keyGap, 'bitlocker',
+      `Escrow BitLocker keys for ${nDev(scan.keyGap)}`,
+      'Intune reports the drive as encrypted and Entra has no recovery key.'));
+  }
+  if (scan.notEncrypted > 0) {
+    items.push(overviewFix(scan.notEncrypted, 'bitlocker',
+      `Turn on BitLocker for ${nDev(scan.notEncrypted)}`,
+      'These Windows devices are not encrypted.'));
+  }
+  if (scan.secureBootOff > 0) {
+    items.push(overviewFix(scan.secureBootOff, 'secureboot',
+      `Turn Secure Boot on for ${nDev(scan.secureBootOff)}`,
+      'This is a firmware setting. Intune can see it and cannot flip it.'));
+  }
+  if (scan.certBroken > 0) {
+    items.push(overviewFix(scan.certBroken, 'certhealth',
+      `Renew the management certificate on ${nDev(scan.certBroken)}`,
+      'An expired certificate stops Win32 installs and scripts even when the device still checks in.'));
+  }
+  if (scan.certRisk > 0) {
+    items.push(overviewFix(scan.certRisk, 'certhealth',
+      `Renew ${nDev(scan.certRisk)} before the management certificate expires`,
+      `These certificates expire within ${CERT_EXPIRING_DAYS} days.`));
+  }
+  if (scan.diskLow > 0) {
+    items.push(overviewFix(scan.diskLow, 'diskspace',
+      `Free disk space on ${nDev(scan.diskLow)} under 1 GB`,
+      'Win32 requirement rules fail when the drive is this full.'));
+  }
+  if (scan.orphans > 0) {
+    items.push(overviewFix(scan.orphans, 'autopilot',
+      `Delete ${scan.orphans} Autopilot record${scan.orphans === 1 ? '' : 's'} with no Intune device`,
+      'The hardware hash is still registered and the managed device is gone.',
+      `${scan.orphans} record${scan.orphans === 1 ? '' : 's'}`));
+  }
+  if (scan.noProfile > 0) {
+    items.push(overviewFix(scan.noProfile, 'autopilot',
+      `Assign an Autopilot profile to ${nDev(scan.noProfile)}`,
+      'These devices are registered and have no deployment profile.'));
+  }
+  if (scan.unsafeDefault) {
+    const n = scan.windows || 1;
+    items.push(overviewFix(n, 'posture',
+      'Mark devices with no compliance policy as not compliant',
+      'secureByDefault is off, so a device with no policy shows as compliant.',
+      'Tenant setting'));
+  }
+  const ranked = items.concat(apps.slice(0, 4), drift.slice(0, 2));
+  ranked.sort((a, b) => b.score - a.score);
+  const top = ranked.slice(0, 10);
+  if (top.length < 10) {
+    const used = new Set(top.map(s => s.title));
+    for (const a of apps) {
+      if (top.length >= 10) break;
+      if (used.has(a.title)) continue;
+      top.push(a);
+    }
+    top.sort((a, b) => b.score - a.score);
+  }
+  return top.slice(0, 10);
+}
+
+function renderOverviewFixes(items) {
+  $('ovSuggestions').innerHTML = items.length
+    ? items.map((s, i) => `<tr data-overview-jump="${esc(s.jump)}"${s.query ? ` data-overview-q="${esc(s.query)}"` : ''} style="cursor:pointer;" title="Open the matching tab">
+        <td>${i + 1}</td>
+        <td><div style="font-weight:600;">${esc(s.title)}</div><div class="meta">${esc(s.detail)}</div></td>
+        <td>${esc(s.scope)}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="3" class="empty">The scan found nothing that needs a fix.</td></tr>';
+}
+
+async function runOverviewScan() {
+  if (ovScanRunning) return;
+  ovScanRunning = true;
+  $('btnOvScan').disabled = true;
+  $('ovScanStatus').textContent = 'Scanning…';
+  $('ovSuggestions').innerHTML = '<tr><td colspan="3" class="loading">Scanning Intune…</td></tr>';
+  try {
+    const scan = await collectOverviewScan();
+    renderOverviewFixes(buildOverviewFixes(overviewScanBase, scan));
+    $('ovScanStatus').textContent = scan.skipped.length
+      ? `Finished. Skipped: ${scan.skipped.join(', ')}.`
+      : 'Scan finished.';
+  } catch (e) {
+    console.error('Overview scan failed', e);
+    $('ovScanStatus').textContent = '';
+    $('ovSuggestions').innerHTML = `<tr><td colspan="3" class="empty">Scan failed: ${esc(e.message || e)}</td></tr>`;
+  } finally {
+    ovScanRunning = false;
+    $('btnOvScan').disabled = false;
+  }
+}
+
+$('btnOvScan').addEventListener('click', runOverviewScan);
 
 // Delegated: catches clicks on any [data-overview-jump] element including
 // rows rendered after this script runs.
@@ -5917,6 +6179,10 @@ document.addEventListener('click', e => {
   if (!el) return;
   // Only fire when the clicked element is inside the Overview sub-tab
   if (!el.closest('#intuneSubOverview')) return;
+  if (el.dataset.overviewQ && $('appFilter')) {
+    $('appFilter').value = el.dataset.overviewQ;
+    if (failedAppsLoaded) applyAppFilter();
+  }
   switchSubtab(el.dataset.overviewJump);
 });
 
