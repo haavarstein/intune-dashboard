@@ -457,6 +457,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
               <h2>Top 10 to fix</h2>
               <div class="controls">
                 <span id="ovScanStatus" style="color:var(--muted); font-size:12px;"></span>
+                <button class="btn btn-ghost" id="btnOvReport" type="button" disabled title="Available after a scan">Customer PDF</button>
                 <button class="btn btn-ghost" id="btnOvScan" type="button">Scan Intune</button>
               </div>
             </div>
@@ -465,11 +466,13 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
                 <tr>
                   <th style="width:36px;">#</th>
                   <th>Fix</th>
-                  <th style="width:140px;">Affected</th>
+                  <th>Detail</th>
+                  <th style="width:110px;">Difficulty</th>
+                  <th style="width:120px;">Affected</th>
                 </tr>
               </thead>
               <tbody id="ovSuggestions">
-                <tr><td colspan="3" class="empty">Run Scan Intune. It checks install failures, Windows 10, stale devices, version drift, BitLocker keys, Secure Boot, management certificates, low disk, Autopilot, and the compliance default, then lists the 10 largest fixes.</td></tr>
+                <tr><td colspan="5" class="empty">Run Scan Intune. Each row explains the work and rates it from 1 (very easy) to 10 (extremely hard). Customer PDF saves the full list for the customer.</td></tr>
               </tbody>
             </table>
           </div>
@@ -5918,7 +5921,7 @@ async function loadOverview() {
       const total = s.versions.reduce((a, b) => a + b, 0);
       const driftPct = total > 0 ? ((total - s.versions[0]) / total) * 100 : 0;
       const driftedDevices = total - s.versions[0];
-      drifted.push({ name: s.name, driftPct, driftedDevices });
+      drifted.push({ name: s.name, driftPct, driftedDevices, versionCount: s.versions.length });
     }
     const overTwenty = drifted.filter(d => d.driftPct > 20).length;
     $('ovDrift').textContent = overTwenty;
@@ -5946,9 +5949,35 @@ function nDev(n) {
   return `${n} device${n === 1 ? '' : 's'}`;
 }
 
-function overviewFix(score, jump, title, detail, scope, query) {
-  return { score, jump, title, detail, scope: scope || nDev(score), query: query || '' };
+function difficultyName(n) {
+  if (n <= 2) return 'Very easy';
+  if (n <= 4) return 'Easy';
+  if (n <= 6) return 'Moderate';
+  if (n <= 8) return 'Hard';
+  return 'Extremely hard';
 }
+
+function isBundledComponent(name) {
+  const raw = String(name || '').toLowerCase().trim();
+  const flat = raw.replace(/[\s._-]+/g, '');
+  if (/^net(framework)?$/.test(flat)) return true;
+  const k = raw.replace(/[^a-z0-9]+/g, '');
+  return /^(openssl|xzutils|xz|zlib|libxml2|libcurl|sqlite|libpng|bzip2|pcre2?|expat|libssh2?|icu)$/.test(k);
+}
+
+function overviewFix(score, jump, title, detail, difficulty, scope, query) {
+  return {
+    score,
+    jump,
+    title,
+    detail,
+    difficulty,
+    scope: scope || nDev(score),
+    query: query || ''
+  };
+}
+
+let overviewReport = null;
 
 async function collectOverviewScan() {
   const select = 'id,isEncrypted,azureADDeviceId,managementCertificateExpirationDate,freeStorageSpaceInBytes';
@@ -6049,121 +6078,182 @@ function buildOverviewFixes(base, scan) {
   if (win10 > 0) {
     items.push(overviewFix(win10, 'hardware',
       `Upgrade or replace ${nDev(win10)} still on Windows 10`,
-      'Windows 10 is past end of support.'));
+      'Windows 10 is past end of support. This is a rollout: apps, drivers, and downtime, or a hardware replacement where the device cannot take the upgrade.',
+      7));
   }
   if (stale > 0) {
     items.push(overviewFix(stale, 'hardware',
       `Retire ${nDev(stale)} that have not synced in 90 days`,
-      'A device that never checks in still counts as managed.'));
+      'Confirm each device is actually gone, then retire or delete it. Until then it still counts as managed.',
+      3));
   }
   const apps = [];
   for (const r of failedRows) {
     const n = Number(r.FailedDeviceCount) || 0;
     if (n <= 0) continue;
-    const who = r.Publisher ? `${r.Publisher}. ` : '';
+    const who = r.Publisher ? `${r.Publisher} is` : 'This app is';
     apps.push(overviewFix(n, 'failed',
       `Fix the install of ${r.DisplayName}`,
-      `${who}Open the app and read the error. A Defender kill of the install script shows up there.`,
-      nDev(n), r.ApplicationId || ''));
+      `${who} failing on ${nDev(n)}. Read the install error before promising a fix. A detection rule is a small change. A broken vendor package is not. Do not assume antivirus blocked the installer.`,
+      6, nDev(n), r.ApplicationId || ''));
   }
   apps.sort((a, b) => b.score - a.score);
   const drift = [];
   for (const d of driftItems) {
     if (!(d.driftPct > 20) || !(d.driftedDevices > 0)) continue;
-    drift.push(overviewFix(d.driftedDevices, 'drift',
-      `Move ${d.name} onto one version`,
-      `${d.driftPct.toFixed(0)}% of installs are off the most common version.`));
+    const pct = d.driftPct.toFixed(0);
+    const bundled = isBundledComponent(d.name) || d.driftPct > 50 || (d.versionCount || 0) > 3;
+    if (bundled) {
+      drift.push(overviewFix(d.driftedDevices, 'drift',
+        `Leave ${d.name} to the products that ship it`,
+        `${pct}% of installs (${nDev(d.driftedDevices)}) are not on the most common version. ${d.name} is a component copied inside other software, including Microsoft Office. There is no Intune package that patches it on its own. The version moves when those products are updated.`,
+        10));
+    } else {
+      drift.push(overviewFix(d.driftedDevices, 'drift',
+        `Require one version of ${d.name}`,
+        `${pct}% of installs (${nDev(d.driftedDevices)}) are off the most common version, and that version already covers most devices. Supersede or require the current package.`,
+        4));
+    }
   }
-  drift.sort((a, b) => b.score - a.score);
   if (scan.keyGap > 0) {
     items.push(overviewFix(scan.keyGap, 'bitlocker',
       `Escrow BitLocker keys for ${nDev(scan.keyGap)}`,
-      'Intune reports the drive as encrypted and Entra has no recovery key.'));
+      'Intune says the drive is encrypted and Entra has no recovery key. The device has to check in and back the key up. A device that never returns cannot be unlocked later.',
+      5));
   }
   if (scan.notEncrypted > 0) {
     items.push(overviewFix(scan.notEncrypted, 'bitlocker',
       `Turn on BitLocker for ${nDev(scan.notEncrypted)}`,
-      'These Windows devices are not encrypted.'));
+      'A BitLocker policy can start encryption. The device needs a TPM and a reboot. Expect a short interruption for the user.',
+      4));
   }
   if (scan.secureBootOff > 0) {
     items.push(overviewFix(scan.secureBootOff, 'secureboot',
       `Turn Secure Boot on for ${nDev(scan.secureBootOff)}`,
-      'This is a firmware setting. Intune can see it and cannot flip it.'));
+      'Secure Boot is a firmware setting. Intune can see it and cannot change it. Someone usually has to visit the device or use an OEM tool.',
+      8));
   }
   if (scan.certBroken > 0) {
     items.push(overviewFix(scan.certBroken, 'certhealth',
       `Renew the management certificate on ${nDev(scan.certBroken)}`,
-      'An expired certificate stops Win32 installs and scripts even when the device still checks in.'));
+      'The certificate is already expired. Win32 installs and scripts stop, and the device may not be able to renew it by itself. Plan a local repair or a re-enrollment.',
+      6));
   }
   if (scan.certRisk > 0) {
     items.push(overviewFix(scan.certRisk, 'certhealth',
       `Renew ${nDev(scan.certRisk)} before the management certificate expires`,
-      `These certificates expire within ${CERT_EXPIRING_DAYS} days.`));
+      `These certificates expire within ${CERT_EXPIRING_DAYS} days. The devices still check in, so a sync is usually enough.`,
+      3));
   }
   if (scan.diskLow > 0) {
     items.push(overviewFix(scan.diskLow, 'diskspace',
       `Free disk space on ${nDev(scan.diskLow)} under 1 GB`,
-      'Win32 requirement rules fail when the drive is this full.'));
+      'Win32 installs fail a disk requirement at this point. Each device needs its own cleanup: updates cache, user data, or a larger drive.',
+      5));
   }
   if (scan.orphans > 0) {
     items.push(overviewFix(scan.orphans, 'autopilot',
       `Delete ${scan.orphans} Autopilot record${scan.orphans === 1 ? '' : 's'} with no Intune device`,
-      'The hardware hash is still registered and the managed device is gone.',
-      `${scan.orphans} record${scan.orphans === 1 ? '' : 's'}`));
+      'The hardware hash is still registered and the managed device is gone. Delete the record after you confirm the device should not enroll again.',
+      2, `${scan.orphans} record${scan.orphans === 1 ? '' : 's'}`));
   }
   if (scan.noProfile > 0) {
     items.push(overviewFix(scan.noProfile, 'autopilot',
       `Assign an Autopilot profile to ${nDev(scan.noProfile)}`,
-      'These devices are registered and have no deployment profile.'));
+      'These devices are registered and have no deployment profile, so the next enrollment has nothing to apply.',
+      3));
   }
   if (scan.unsafeDefault) {
     const n = scan.windows || 1;
     items.push(overviewFix(n, 'posture',
       'Mark devices with no compliance policy as not compliant',
-      'secureByDefault is off, so a device with no policy shows as compliant.',
-      'Tenant setting'));
+      'secureByDefault is off. A device with no compliance policy shows as compliant, so the tenant health number is wrong. This is one setting. Check that no process depends on the old result before you flip it.',
+      2, 'Tenant setting'));
   }
-  const ranked = items.concat(apps.slice(0, 4), drift.slice(0, 2));
-  ranked.sort((a, b) => b.score - a.score);
-  const top = ranked.slice(0, 10);
-  if (top.length < 10) {
-    const used = new Set(top.map(s => s.title));
-    for (const a of apps) {
-      if (top.length >= 10) break;
-      if (used.has(a.title)) continue;
-      top.push(a);
-    }
-    top.sort((a, b) => b.score - a.score);
-  }
-  return top.slice(0, 10);
+  const ranked = items.concat(apps.slice(0, 8), drift);
+  ranked.sort((a, b) => a.difficulty - b.difficulty || b.score - a.score);
+  return ranked;
 }
 
 function renderOverviewFixes(items) {
-  $('ovSuggestions').innerHTML = items.length
-    ? items.map((s, i) => `<tr data-overview-jump="${esc(s.jump)}"${s.query ? ` data-overview-q="${esc(s.query)}"` : ''} style="cursor:pointer;" title="Open the matching tab">
+  const shown = items.slice(0, 10);
+  $('ovSuggestions').innerHTML = shown.length
+    ? shown.map((s, i) => `<tr data-overview-jump="${esc(s.jump)}"${s.query ? ` data-overview-q="${esc(s.query)}"` : ''} style="cursor:pointer;" title="Open the matching tab">
         <td>${i + 1}</td>
-        <td><div style="font-weight:600;">${esc(s.title)}</div><div class="meta">${esc(s.detail)}</div></td>
+        <td style="font-weight:600;">${esc(s.title)}</td>
+        <td class="meta" style="white-space:normal;">${esc(s.detail)}</td>
+        <td><div style="font-weight:700;">${s.difficulty}</div><div class="meta">${esc(difficultyName(s.difficulty))}</div></td>
         <td>${esc(s.scope)}</td>
       </tr>`).join('')
-    : '<tr><td colspan="3" class="empty">The scan found nothing that needs a fix.</td></tr>';
+    : '<tr><td colspan="5" class="empty">The scan found nothing that needs a fix.</td></tr>';
+}
+
+function openOverviewReport() {
+  if (!overviewReport || !overviewReport.items.length) return;
+  const who = ($('userName') && $('userName').textContent) || 'Signed-in tenant';
+  const when = overviewReport.when.toLocaleString();
+  const skipped = overviewReport.skipped.length
+    ? `<p class="note">These checks did not return data: ${esc(overviewReport.skipped.join(', '))}.</p>`
+    : '';
+  const cards = overviewReport.items.map((s, i) => `
+    <section class="card">
+      <div class="kicker">${i + 1} · Difficulty ${s.difficulty} of 10 · ${esc(difficultyName(s.difficulty))} · ${esc(s.scope)}</div>
+      <h2>${esc(s.title)}</h2>
+      <p>${esc(s.detail)}</p>
+    </section>`).join('');
+  const html = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Intune recommendations</title>
+<style>
+  @page { size: A4; margin: 16mm; }
+  body { font-family: "Segoe UI", sans-serif; color: #1c1c1c; margin: 0; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  h2 { font-size: 15px; margin: 4px 0 6px; }
+  .note, .kicker { color: #555; font-size: 12px; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: 12px 14px; margin: 10px 0; page-break-inside: avoid; }
+  p { margin: 0; line-height: 1.45; }
+  .screen { margin-top: 18px; }
+  @media print { .screen { display: none; } }
+</style></head><body>
+  <h1>Intune recommendations</h1>
+  <p class="note">Prepared for approval or for the customer to action. Signed in as ${esc(who)}. ${esc(when)}. Nothing in the tenant was changed.</p>
+  <p class="note">Difficulty runs from 1 (very easy and fast) to 10 (extremely hard). A 10 is usually a component that ships inside another product, such as OpenSSL inside Microsoft Office. Do not open a project to patch that component by itself.</p>
+  ${skipped}
+  ${cards}
+  <p class="note screen">In the print dialog, choose Save as PDF.</p>
+</body></html>`;
+  const w = window.open('', '_blank');
+  if (!w) {
+    $('ovScanStatus').textContent = 'Allow pop-ups to create the customer PDF.';
+    return;
+  }
+  w.document.open();
+  w.document.write(html);
+  w.document.close();
+  w.focus();
+  setTimeout(() => { try { w.print(); } catch (e) { /* the report is still open */ } }, 300);
 }
 
 async function runOverviewScan() {
   if (ovScanRunning) return;
   ovScanRunning = true;
   $('btnOvScan').disabled = true;
+  $('btnOvReport').disabled = true;
   $('ovScanStatus').textContent = 'Scanning…';
-  $('ovSuggestions').innerHTML = '<tr><td colspan="3" class="loading">Scanning Intune…</td></tr>';
+  $('ovSuggestions').innerHTML = '<tr><td colspan="5" class="loading">Scanning Intune…</td></tr>';
   try {
     const scan = await collectOverviewScan();
-    renderOverviewFixes(buildOverviewFixes(overviewScanBase, scan));
+    const items = buildOverviewFixes(overviewScanBase, scan);
+    overviewReport = { items, skipped: scan.skipped.slice(), when: new Date() };
+    renderOverviewFixes(items);
+    $('btnOvReport').disabled = items.length === 0;
     $('ovScanStatus').textContent = scan.skipped.length
       ? `Finished. Skipped: ${scan.skipped.join(', ')}.`
       : 'Scan finished.';
   } catch (e) {
     console.error('Overview scan failed', e);
+    overviewReport = null;
     $('ovScanStatus').textContent = '';
-    $('ovSuggestions').innerHTML = `<tr><td colspan="3" class="empty">Scan failed: ${esc(e.message || e)}</td></tr>`;
+    $('ovSuggestions').innerHTML = `<tr><td colspan="5" class="empty">Scan failed: ${esc(e.message || e)}</td></tr>`;
   } finally {
     ovScanRunning = false;
     $('btnOvScan').disabled = false;
@@ -6171,6 +6261,7 @@ async function runOverviewScan() {
 }
 
 $('btnOvScan').addEventListener('click', runOverviewScan);
+$('btnOvReport').addEventListener('click', openOverviewReport);
 
 // Delegated: catches clicks on any [data-overview-jump] element including
 // rows rendered after this script runs.
