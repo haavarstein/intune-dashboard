@@ -5964,39 +5964,62 @@ function difficultyTone(n) {
   return { color: '#EF4444', ink: '#450A0A', band: 'library', heading: 'Leave these to the products that ship them' };
 }
 
+function flatName(name) {
+  return String(name || '').toLowerCase().replace(/[^a-z0-9+]+/g, '');
+}
+
 function prettyProduct(name) {
   const original = String(name || '').trim();
   if (!original) return original;
-  if (/^xz(utils)?$/i.test(original.replace(/[\s._-]+/g, ''))) return 'xz utils';
-  const known = {
-    'asp.net': 'ASP.NET', 'aspnet': 'ASP.NET', '.net': '.NET', 'net': '.NET',
-    'en-us': 'en-US', 'en-gb': 'en-GB', 'x64': 'x64', 'x86': 'x86',
-    'webview2': 'WebView2', 'litedb': 'LiteDB', 'openssl': 'OpenSSL'
+  const flat = flatName(original);
+  if (flat === 'xz' || flat === 'xzutils') return 'XZ Utils';
+  const token = {
+    hp: 'HP', usb: 'USB', dc: 'DC', pdf: 'PDF', sql: 'SQL', vpn: 'VPN', rdp: 'RDP',
+    onedrive: 'OneDrive', onenote: 'OneNote', logmein: 'LogMeIn', uxp: 'UXP',
+    webview: 'WebView', webview2: 'WebView2', litedb: 'LiteDB', openssl: 'OpenSSL',
+    'asp.net': 'ASP.NET', aspnet: 'ASP.NET', '.net': '.NET', net: '.NET',
+    'en-us': 'en-US', 'en-gb': 'en-GB', x64: 'x64', x86: 'x86', 'c++': 'C++',
+    ios: 'iOS', macos: 'macOS', revu: 'Revu'
   };
-  const small = new Set(['for', 'the', 'and', 'of', 'to', 'a', 'in', 'on']);
+  const small = new Set(['for', 'the', 'and', 'of', 'to', 'a', 'in', 'on', 'with']);
   const words = original.replace(/_/g, ' ').replace(/\s+/g, ' ').trim().split(' ');
   const out = words.map((w, i) => {
     const key = w.toLowerCase();
-    if (known[key]) return known[key];
+    if (token[key]) return token[key];
     if (key === '-' || key === '–') return '—';
-    if (/[A-Z]/.test(w) && /[a-z]/.test(w)) return w;
-    const cased = w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+    if (key.includes('-')) {
+      return key.split('-').map((part, j) => {
+        if (token[part]) return token[part];
+        if (j > 0 && (small.has(part) || part === 'based')) return part;
+        return part ? part.charAt(0).toUpperCase() + part.slice(1) : part;
+      }).join('-');
+    }
     if (i > 0 && small.has(key)) return key;
-    return cased;
+    return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
   });
   const s = out.join(' ');
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 function isBundledComponent(name) {
-  const raw = String(name || '').toLowerCase().trim();
-  const flat = raw.replace(/[\s._-]+/g, '');
+  const flat = flatName(name);
   if (/^net(framework)?$/.test(flat)) return true;
-  const k = raw.replace(/[^a-z0-9]+/g, '');
-  return /^(openssl|xzutils|xz|zlib|libxml2|libcurl|sqlite|libpng|bzip2|pcre2?|expat|libssh2?|icu)$/.test(k);
+  if (flat === 'aspnet' || flat.includes('aspnetcore')) return true;
+  if (/visualc\+\+/.test(flat) || flat.includes('vcredist')) return true;
+  if (flat.includes('webview2') || flat.includes('litedb') || flat.includes('uxpwebview')) return true;
+  if (flat.includes('clicktorunextensibility')) return true;
+  return /^(openssl|xzutils|xz|zlib|libxml2|libcurl|sqlite|libpng|bzip2|pcre2?|expat|libssh2?|icu)$/.test(flat);
 }
 
-function overviewFix(score, jump, title, detail, difficulty, scope, query) {
+function isServicingNoise(name) {
+  const flat = flatName(name);
+  if (/^windows1[01]$/.test(flat)) return true;
+  if (flat.includes('securityintelligence')) return true;
+  if (flat.includes('intunemanagementextension')) return true;
+  return false;
+}
+
+function overviewFix(score, jump, title, detail, difficulty, scope, query, kind) {
   return {
     score,
     jump,
@@ -6004,7 +6027,8 @@ function overviewFix(score, jump, title, detail, difficulty, scope, query) {
     detail,
     difficulty,
     scope: scope || nDev(score),
-    query: query || ''
+    query: query || '',
+    kind: kind || 'action'
   };
 }
 
@@ -6130,26 +6154,32 @@ function buildOverviewFixes(base, scan) {
   }
   apps.sort((a, b) => b.score - a.score);
   const drift = [];
+  let servicingOmitted = 0;
   for (const d of driftItems) {
     if (!(d.driftPct > 20) || !(d.driftedDevices > 0)) continue;
+    if (isServicingNoise(d.name)) {
+      servicingOmitted++;
+      continue;
+    }
     const pct = d.driftPct.toFixed(0);
     const name = prettyProduct(d.name);
-    const versions = d.versionCount ? `${d.versionCount} versions` : 'several versions';
+    const off = `${pct}% of installs (${nDev(d.driftedDevices)}) are off the most common version.`;
     if (isBundledComponent(d.name)) {
-      drift.push(overviewFix(d.driftedDevices, 'drift',
+      const item = overviewFix(d.driftedDevices, 'drift',
         `Leave ${name} to the products that ship it`,
-        `${pct}% of installs (${nDev(d.driftedDevices)}) are not on the most common version. ${name} is a component copied inside other software, including Microsoft Office. There is no Intune package that patches it on its own. The version moves when those products are updated.`,
-        10));
-    } else if (d.driftPct > 50 || (d.versionCount || 0) > 3) {
-      drift.push(overviewFix(d.driftedDevices, 'drift',
-        `Standardize ${name}`,
-        `${pct}% of installs (${nDev(d.driftedDevices)}) are off the most common version, across ${versions}. This is the product itself, spread across the estate. It is not a library copied inside Microsoft Office.`,
-        7));
+        `${off} ${name} is copied inside other software, including Microsoft Office. There is no Intune package that patches it on its own.`,
+        10, nDev(d.driftedDevices), '', 'library');
+      item.name = name;
+      item.pct = pct;
+      drift.push(item);
     } else {
-      drift.push(overviewFix(d.driftedDevices, 'drift',
-        `Require one version of ${name}`,
-        `${pct}% of installs (${nDev(d.driftedDevices)}) are off the most common version, and that version already covers most devices. Supersede or require the current package.`,
-        4));
+      const item = overviewFix(d.driftedDevices, 'drift',
+        `Align ${name} on one version`,
+        `${off} Supersede or require the current package on the next update.`,
+        5, nDev(d.driftedDevices), '', 'version');
+      item.name = name;
+      item.pct = pct;
+      drift.push(item);
     }
   }
   if (scan.keyGap > 0) {
@@ -6208,7 +6238,9 @@ function buildOverviewFixes(base, scan) {
       2, 'Tenant setting'));
   }
   const ranked = items.concat(apps.slice(0, 8), drift);
-  ranked.sort((a, b) => a.difficulty - b.difficulty || b.score - a.score);
+  const kindRank = s => s.kind === 'library' ? 2 : s.kind === 'version' ? 1 : 0;
+  ranked.sort((a, b) => kindRank(a) - kindRank(b) || a.difficulty - b.difficulty || b.score - a.score);
+  ranked.servicingOmitted = servicingOmitted;
   return ranked;
 }
 
@@ -6225,14 +6257,28 @@ function renderOverviewFixes(items) {
     : '<tr><td colspan="5" class="empty">The scan found nothing that needs a fix.</td></tr>';
 }
 
+function reportTable(rows, columns) {
+  const head = columns.map(c => `<th>${esc(c.label)}</th>`).join('');
+  const body = rows.map(row => `<tr>${columns.map(c => `<td class="${c.cls || ''}">${c.html(row)}</td>`).join('')}</tr>`).join('');
+  return `<table class="grid"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
 function openOverviewReport() {
   if (!overviewReport || !overviewReport.items.length) return;
   const who = ($('userName') && $('userName').textContent) || 'Signed-in tenant';
   const when = overviewReport.when.toLocaleString();
   const items = overviewReport.items;
-  const counts = { easy: 0, moderate: 0, hard: 0, library: 0 };
-  items.forEach(s => { counts[difficultyTone(s.difficulty).band]++; });
-  const total = items.length || 1;
+  const actions = items.filter(s => s.kind === 'action');
+  const versions = items.filter(s => s.kind === 'version' && s.score >= 3).sort((a, b) => b.score - a.score);
+  const smallVersions = items.filter(s => s.kind === 'version' && s.score < 3).length;
+  const libraries = items.filter(s => s.kind === 'library').sort((a, b) => b.score - a.score);
+  const counts = { easy: 0, moderate: 0, hard: 0, library: libraries.length };
+  actions.forEach(s => {
+    const band = difficultyTone(s.difficulty).band;
+    if (band === 'library') return;
+    counts[band]++;
+  });
+  const total = counts.easy + counts.moderate + counts.hard + counts.library || 1;
   const mix = [['#22C55E', counts.easy], ['#EAB308', counts.moderate], ['#F97316', counts.hard], ['#EF4444', counts.library]]
     .filter(([, n]) => n > 0)
     .map(([color, n]) => `<span style="width:${(n / total * 100).toFixed(2)}%;background:${color}"></span>`)
@@ -6240,26 +6286,54 @@ function openOverviewReport() {
   const skipped = overviewReport.skipped.length
     ? `<p class="note">These checks did not return data: ${esc(overviewReport.skipped.join(', '))}.</p>`
     : '';
-  const order = ['easy', 'moderate', 'hard', 'library'];
-  const sections = order.map(band => {
-    const group = items.map((s, i) => ({ s, i })).filter(x => difficultyTone(x.s.difficulty).band === band);
+  const servicing = overviewReport.servicingOmitted
+    ? `<p class="note">Windows, Defender security intelligence, and the Intune Management Extension are not listed. Microsoft updates those.</p>`
+    : '';
+  let actionNo = 0;
+  const actionSections = ['easy', 'moderate', 'hard'].map(band => {
+    const group = actions.filter(s => difficultyTone(s.difficulty).band === band);
     if (!group.length) return '';
-    const tone = difficultyTone(group[0].s.difficulty);
-    const cards = group.map(({ s, i }) => `
+    const tone = difficultyTone(group[0].difficulty);
+    const cards = group.map(s => {
+      actionNo++;
+      return `
       <article class="card">
         <div class="card-top">
-          <span class="num" style="background:${tone.color};color:${tone.ink}">${i + 1}</span>
+          <span class="num" style="background:${tone.color};color:${tone.ink}">${actionNo}</span>
           <span class="chip" style="background:${tone.color};color:${tone.ink}">${s.difficulty} · ${esc(difficultyName(s.difficulty))}</span>
           <span class="scope">${esc(s.scope)}</span>
         </div>
         <h3>${esc(s.title)}</h3>
         <p>${esc(s.detail)}</p>
-      </article>`).join('');
+      </article>`;
+    }).join('');
     return `<section class="band">
       <h2><span class="swatch" style="background:${tone.color}"></span>${esc(tone.heading)} <span class="count">${group.length}</span></h2>
       ${cards}
     </section>`;
   }).join('');
+  const versionNote = smallVersions
+    ? `<p class="note">${smallVersions} other product${smallVersions === 1 ? '' : 's'} ${smallVersions === 1 ? 'has' : 'have'} only one or two devices off the common version.</p>`
+    : '';
+  const versionSection = versions.length ? `<section class="band">
+      <h2><span class="swatch" style="background:#3B82F6"></span>Align these versions <span class="count">${versions.length}</span></h2>
+      <p class="note">Do this on the next application update. The count is devices that are not on the most common version.</p>
+      ${reportTable(versions, [
+        { label: 'Product', html: s => esc(s.name || s.title) },
+        { label: 'Devices', cls: 'num', html: s => esc(String(s.score)) },
+        { label: 'Off current', cls: 'num', html: s => esc(s.pct + '%') }
+      ])}
+      ${versionNote}
+    </section>` : '';
+  const librarySection = libraries.length ? `<section class="band">
+      <h2><span class="swatch" style="background:#EF4444"></span>Leave these to the products that ship them <span class="count">${libraries.length}</span></h2>
+      <p class="note">These are copied inside other software, including Microsoft Office. There is no Intune package that patches them on their own. The version moves when those products are updated.</p>
+      ${reportTable(libraries, [
+        { label: 'Component', html: s => esc(s.name || s.title) },
+        { label: 'Devices', cls: 'num', html: s => esc(String(s.score)) },
+        { label: 'Off current', cls: 'num', html: s => esc(s.pct + '%') }
+      ])}
+    </section>` : '';
   const html = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Intune recommendations</title>
 <style>
@@ -6292,6 +6366,11 @@ function openOverviewReport() {
   .scope { margin-left: auto; color: #94A3B8; font-size: 12px; }
   h3 { font-size: 15px; margin: 0 0 4px; }
   .card p { margin: 0; color: #CBD5E1; font-size: 13px; line-height: 1.45; }
+  table.grid { width: 100%; border-collapse: collapse; background: #1E293B; border-radius: 12px; overflow: hidden; margin-top: 8px; }
+  table.grid th { text-align: left; color: #94A3B8; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: 10px 12px; }
+  table.grid td { padding: 8px 12px; border-top: 1px solid #334155; font-size: 13px; }
+  table.grid td.num, table.grid th:nth-child(n+2) { text-align: right; }
+  table.grid tr { break-inside: avoid; page-break-inside: avoid; }
   .banner { margin-top: 18px; background: #1E293B; border-radius: 12px; padding: 12px 14px; color: #F1F5F9; font-size: 13px; }
   @media print { .banner { display: none; } }
 </style></head><body>
@@ -6309,9 +6388,12 @@ function openOverviewReport() {
     </div>
   </div>
   <div class="mix">${mix}</div>
-  <p class="note">Start with the green items. A red item is a component copied inside other software, such as OpenSSL inside Microsoft Office. Do not open a project to patch that component by itself. Orange items are real products with versions spread across the estate.</p>
+  <p class="note">Green items are the work to approve first. Yellow items need a scheduled change. The version table is products to bring onto one version at the next update. Red rows are components copied inside other software. Do not open a project to patch those on their own.</p>
   ${skipped}
-  ${sections}
+  ${servicing}
+  ${actionSections}
+  ${versionSection}
+  ${librarySection}
   <p class="banner">In the print dialog, choose Save as PDF and turn on Background graphics so the colors print.</p>
 </body></html>`;
   const w = window.open('', '_blank');
@@ -6336,7 +6418,7 @@ async function runOverviewScan() {
   try {
     const scan = await collectOverviewScan();
     const items = buildOverviewFixes(overviewScanBase, scan);
-    overviewReport = { items, skipped: scan.skipped.slice(), when: new Date() };
+    overviewReport = { items, skipped: scan.skipped.slice(), servicingOmitted: items.servicingOmitted || 0, when: new Date() };
     renderOverviewFixes(items);
     $('btnOvReport').disabled = items.length === 0;
     $('ovScanStatus').textContent = scan.skipped.length
