@@ -19,7 +19,7 @@ Client-side Microsoft Intune / Entra ops dashboard for MSPs and admins. Runs in 
 
 **Intune sub-tabs (22):** Overview · Installed · Approvals · Failed Install · Required Install · Required Uninstall · Software Metering · Remediation · Hardware · Disk Space · App Versions · Autopilot · BitLocker · **Secure Boot** · Management Health · Assignments · Posture · Vulnerabilities (P2/E5) · Drift & Compliance (P2/E5) · Soft-Deleted · Stale Users (P1) · AI Agents (P2/E5)
 
-Highlights that fill portal gaps: failed-install session-noise verdicts, search by Intune app id (the GUID from a Defender or Sentinel block), an Intune scan that rates each fix from 1 to 10 and exports a colored customer PDF, MAA queue + email notifications, management-certificate health, Secure Boot on/off from DHA, BitLocker key-escrow gaps, compliance + Conditional Access posture audit, app version sprawl cleanup, software metering via Proactive Remediation, Autopilot v1/v2 counts, orphan delete, and Device Link CSV upload.
+Highlights that fill portal gaps: failed-install session-noise verdicts, search by Intune app id (the GUID from a Defender or Sentinel block), an Intune scan that rates each fix from 1 to 10 and exports a colored customer PDF, MAA queue + email notifications, management-certificate health, Secure Boot on/off from DHA, BitLocker key-escrow gaps plus a one-click proactive remediation, compliance + Conditional Access posture audit, app version sprawl cleanup, software metering via Proactive Remediation, Autopilot v1/v2 counts, orphan delete, and Device Link CSV upload.
 
 ---
 
@@ -85,7 +85,7 @@ Requested only on first use of the matching action:
 |-------|--------|
 | `DeviceManagementApps.ReadWrite.All` | Delete apps; MAA approve/reject/complete (apps) |
 | `Mail.Send` | MAA notification emails from your mailbox |
-| `DeviceManagementScripts.ReadWrite.All` | Auto-deploy metering / AI scan / IME check-in scripts |
+| `DeviceManagementScripts.ReadWrite.All` | Auto-deploy metering / AI scan / BitLocker / IME check-in scripts |
 | `Directory.AccessAsUser.All` | Restore soft-deleted Entra devices |
 | `User.RevokeSessions.All` / `User.EnableDisableAccount.All` | Stale users actions |
 | `DeviceManagementManagedDevices.PrivilegedOperations.All` | On-demand IME check-in |

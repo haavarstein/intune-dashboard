@@ -969,7 +969,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
       </div><!-- /intuneSubAutopilot -->
 
       <div id="intuneSubBitlocker" style="display:none;">
-        <div class="tab-hint">BitLocker escrow audit — Windows devices that report as encrypted in Intune cross-referenced with recovery keys actually backed up in Entra. Split into three risk tiers: <strong>Encrypted + Key</strong> (fully protected), <strong>Encrypted, no key</strong> (critical — real data-loss risk if the drive fails), and <strong>Not encrypted</strong> (policy non-compliance).</div>
+        <div class="tab-hint">BitLocker escrow audit — Windows devices that report as encrypted in Intune cross-referenced with recovery keys actually backed up in Entra. Split into three risk tiers: <strong>Encrypted + Key</strong> (fully protected), <strong>Encrypted, no key</strong> (critical — real data-loss risk if the drive fails), and <strong>Not encrypted</strong> (policy non-compliance). <strong>⚡ Deploy remediation</strong> creates one proactive remediation for this tenant (detect + remediate, run as SYSTEM) so you do not write a new script per customer. The device log is <code>C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\IntuneDashboard-BitLocker.log</code>.</div>
         <div class="tiles">
           <div class="tile" data-bl-tile="" style="cursor:pointer;" title="Show all devices">
             <div class="tile-label">Windows devices</div>
@@ -1023,6 +1023,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
                 <option value="no-entra-link">No Entra device link</option>
               </select>
               <span style="cursor:pointer; color:var(--accent); font-weight:600; font-size:13px; display:none;" id="btnBitlockerClearKpi" title="Clear KPI selection">✕ Clear KPI</span>
+              <span style="cursor:pointer; color:var(--accent); font-weight:600; font-size:13px;" id="btnBitlockerDeploy" title="Create a proactive remediation that encrypts the OS drive and escrows the recovery key to Entra">⚡ Deploy remediation…</span>
               <span style="cursor:pointer; color:var(--accent); font-weight:600; font-size:13px;" id="btnBitlockerExport">⬇ Export CSV</span>
               <span style="cursor:pointer; color:var(--accent); font-weight:600; font-size:13px;" id="btnBitlockerRefresh">↻ Refresh</span>
             </div>
@@ -2454,9 +2455,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
         <pre id="mdScriptPreview" style="max-height:220px; overflow:auto; background:#1e1e1e; color:#eee; padding:10px; border-radius:6px; font-size:11px; margin-top:8px; white-space:pre;"></pre>
       </details>
 
-      <div style="padding:10px 12px; background:#f5f5f0; border-left:3px solid var(--accent); font-size:12px; margin-bottom:14px;">
-        This creates a Proactive Remediation in the active tenant and starts running on the targeted devices on the next sync. The script always exits 0 (detection-only — no remediation runs). On first use this requires re-consent for the <code>DeviceManagementScripts.ReadWrite.All</code> scope.
-      </div>
+      <div id="mdFootnote" style="padding:10px 12px; background:#f5f5f0; border-left:3px solid var(--accent); font-size:12px; margin-bottom:14px;"></div>
 
       <div style="display:flex; justify-content:flex-end; gap:8px;">
         <button class="btn btn-ghost" id="mdBtnCancel">Cancel</button>
@@ -8664,6 +8663,17 @@ C:\\ProgramData\\Microsoft\\IntuneManagementExtension\\Logs\\IntuneDashboard-AiA
 
 Source / setup: github.com/haavarstein/intune-dashboard`;
 
+const MD_DETECT_ONLY_NOTE = 'This creates a Proactive Remediation in the active tenant and starts running on the targeted devices on the next sync. The script always exits 0 (detection-only — no remediation runs). On first use this requires re-consent for the DeviceManagementScripts.ReadWrite.All scope.';
+
+const BL_DESCRIPTION = `Encrypts the OS drive when BitLocker is off, adds one recovery-password protector when none exists, and backs that protector up to Entra ID. Fixes the BitLocker tab's "Not encrypted" and "Keys escrowed 0" rows. Runs as SYSTEM. Does not write the recovery password to the log or to script output.
+
+A device is left alone once protection is On, the OS volume is FullyEncrypted, a recovery protector exists, and IntuneDashboard-BitLocker.stamp lists that protector id. Delete that stamp on a device to force the backup again.
+
+Per-run progress is logged to:
+C:\\ProgramData\\Microsoft\\IntuneManagementExtension\\Logs\\IntuneDashboard-BitLocker.log
+
+Source: github.com/haavarstein/intune-dashboard`;
+
 const MD_MODES = {
   metering: {
     title: 'Auto-deploy Software Metering script',
@@ -8673,6 +8683,7 @@ const MD_MODES = {
     idField: 'meteringScriptId',
     label: 'metering script',
     bannerEl: 'meteringError',
+    footnote: MD_DETECT_ONLY_NOTE,
     afterDeploy: () => { meteringLoaded = false; loadMetering(true); }
   },
   aiscan: {
@@ -8683,7 +8694,21 @@ const MD_MODES = {
     idField: 'aiScanScriptId',
     label: 'AI agent scan script',
     bannerEl: 'aiagentsError',
+    footnote: MD_DETECT_ONLY_NOTE,
     afterDeploy: () => { aiagentsLoaded = false; loadAiAgents(true); }
+  },
+  bitlocker: {
+    title: 'Deploy BitLocker remediation',
+    name: 'THE Intune Dashboard - BitLocker',
+    description: BL_DESCRIPTION,
+    scriptPath: 'scripts/bitlocker-detect.ps1',
+    remediatePath: 'scripts/bitlocker-remediate.ps1',
+    idField: null,
+    label: 'BitLocker remediation',
+    bannerEl: 'bitlockerError',
+    bannerTail: 'Devices run it as SYSTEM on the next Intune sync. Encryption can take a reboot before the BitLocker tab moves. Log: C:\\ProgramData\\Microsoft\\IntuneManagementExtension\\Logs\\IntuneDashboard-BitLocker.log',
+    footnote: 'This creates a Proactive Remediation with a detection script and a remediation script, both run as SYSTEM in 64-bit PowerShell. Detection exits 1 when the OS drive is not encrypted or the recovery key has not been escrowed; remediation then runs. On first use this requires re-consent for the DeviceManagementScripts.ReadWrite.All scope.',
+    afterDeploy: () => {}
   }
 };
 let mdMode = 'metering';
@@ -8691,6 +8716,7 @@ const mdScriptCache = {};   // scriptPath -> { text, b64 }
 
 let mdScriptText = null;
 let mdScriptB64 = null;
+let mdRemediateB64 = null;
 let mdSelectedGroup = null;
 let mdSearchTimer = null;
 let mdDeploying = false;
@@ -8706,6 +8732,7 @@ async function openMeteringDeployModal(mode) {
     return;
   }
   $('mdTitle').textContent = cfg.title;
+  $('mdFootnote').textContent = cfg.footnote || MD_DETECT_ONLY_NOTE;
   $('mdSubtitle').textContent = `Tenant: ${customer.code} (${customer.email})`;
   $('mdName').value = cfg.name;
   $('mdPublisher').value = 'THE Intune Dashboard';
@@ -8726,24 +8753,36 @@ async function openMeteringDeployModal(mode) {
   $('meteringDeployModal').classList.add('show');
 
   try {
-    if (!mdScriptCache[cfg.scriptPath]) {
-      const res = await fetch(cfg.scriptPath);
-      if (!res.ok) throw new Error(`fetch ${cfg.scriptPath} returned ${res.status}`);
-      const text = await res.text();
-      const enc = new TextEncoder().encode(text);
-      let binary = '';
-      for (let i = 0; i < enc.length; i++) binary += String.fromCharCode(enc[i]);
-      mdScriptCache[cfg.scriptPath] = { text, b64: btoa(binary) };
+    const loadMdScript = async (path) => {
+      if (!mdScriptCache[path]) {
+        const res = await fetch(path);
+        if (!res.ok) throw new Error(`fetch ${path} returned ${res.status}`);
+        const text = await res.text();
+        const enc = new TextEncoder().encode(text);
+        let binary = '';
+        for (let i = 0; i < enc.length; i++) binary += String.fromCharCode(enc[i]);
+        mdScriptCache[path] = { text, b64: btoa(binary) };
+      }
+      return mdScriptCache[path];
+    };
+    const detect = await loadMdScript(cfg.scriptPath);
+    mdScriptText = detect.text;
+    mdScriptB64 = detect.b64;
+    mdRemediateB64 = null;
+    let preview = detect.text;
+    if (cfg.remediatePath) {
+      const remediate = await loadMdScript(cfg.remediatePath);
+      mdRemediateB64 = remediate.b64;
+      preview = '----- detection -----\n' + detect.text + '\n----- remediation -----\n' + remediate.text;
     }
-    mdScriptText = mdScriptCache[cfg.scriptPath].text;
-    mdScriptB64 = mdScriptCache[cfg.scriptPath].b64;
-    const lineCount = mdScriptText.split('\n').length;
-    const byteSize = new TextEncoder().encode(mdScriptText).length;
+    const lineCount = preview.split('\n').length;
+    const byteSize = new TextEncoder().encode(preview).length;
     $('mdScriptSize').textContent = `${lineCount} lines · ${(byteSize / 1024).toFixed(1)} KB`;
-    $('mdScriptPreview').textContent = mdScriptText;
+    $('mdScriptPreview').textContent = preview;
   } catch (e) {
     mdScriptText = null;
     mdScriptB64 = null;
+    mdRemediateB64 = null;
     $('mdScriptPreview').textContent = '';
     $('mdScriptSize').textContent = 'failed';
     showMdError(`Could not fetch the script content from "${cfg.scriptPath}". Local file:// origins typically block sibling fetches — serve the dashboard via an HTTP server (or use the production GitHub Pages URL) and reopen this modal. Manual upload is the fallback.`);
@@ -8892,6 +8931,7 @@ async function confirmMeteringDeploy() {
   if (!name) return showMdError('Name is required.');
   if (!publisher) return showMdError('Publisher is required.');
   if (!mdScriptB64) return showMdError('Script content not loaded yet — try reopening the modal once it loads, or upload manually.');
+  if (MD_MODES[mdMode].remediatePath && !mdRemediateB64) return showMdError('Remediation script content not loaded yet — try reopening the modal.');
   if (targetType === 'group' && !mdSelectedGroup) return showMdError('Pick a group or switch to "All Devices".');
   if (!/^[0-2]?\d:[0-5]\d$/.test(timeStr)) return showMdError('Schedule time must be HH:MM (24-hour).');
 
@@ -8911,7 +8951,10 @@ async function confirmMeteringDeploy() {
     const existingValue = (existing && existing.value) || [];
     if (existingValue.length) {
       mdExistingScriptId = existingValue[0].id;
-      $('mdConflictDetail').textContent = `Existing script ID: ${mdExistingScriptId}. "Reuse existing" just fills the ID into Settings — no new script is created, no new assignment is made. "Delete existing and create new" deletes the script in Intune (and its assignment) then re-runs this Auto-deploy from scratch — use this when you want a clean redeploy of the same name. "Rename and create new" lets you change the name and try again.`;
+      const reuseNote = MD_MODES[mdMode].idField
+        ? '"Reuse existing" just fills the ID into Settings — no new script is created, no new assignment is made.'
+        : '"Reuse existing" leaves that script in place — no new script is created, no new assignment is made.';
+      $('mdConflictDetail').textContent = `Existing script ID: ${mdExistingScriptId}. ${reuseNote} "Delete existing and create new" deletes the script in Intune (and its assignment) then re-runs this deploy from scratch. "Rename and create new" lets you change the name and try again.`;
       $('mdConflict').style.display = '';
       btn.disabled = false;
       btn.textContent = 'Deploy';
@@ -8930,6 +8973,7 @@ async function confirmMeteringDeploy() {
       enforceSignatureCheck: false,
       roleScopeTagIds: ['0'],
     };
+    if (mdRemediateB64) createBody.remediationScriptContent = mdRemediateB64;
 
     // Multi-Admin Approval handling: if the tenant requires MAA, the first
     // POST returns 400 "Header 'x-msft-approval-justification' is required".
@@ -8975,7 +9019,7 @@ async function confirmMeteringDeploy() {
     const assignBody = {
       deviceHealthScriptAssignments: [{
         target,
-        runRemediationScript: false,
+        runRemediationScript: !!MD_MODES[mdMode].remediatePath,
         runSchedule: {
           '@odata.type': '#microsoft.graph.deviceHealthScriptDailySchedule',
           interval: 1,
@@ -9049,6 +9093,7 @@ async function replaceExistingMeteringScript() {
 
 function saveMeteringScriptIdToActiveCustomer(scriptId, idField) {
   const field = idField || MD_MODES[mdMode].idField;
+  if (!field) return;
   const customers = loadCustomers();
   const code = getActiveCustomerCode();
   const idx = customers.findIndex(c => c.code === code);
@@ -9059,9 +9104,11 @@ function saveMeteringScriptIdToActiveCustomer(scriptId, idField) {
 
 function showMeteringDeployedBanner(scriptId, target) {
   const cfg = MD_MODES[mdMode];
-  $(cfg.bannerEl).innerHTML = `<div class="notice-banner" style="margin-bottom:14px;">✓ Deployed ${esc(cfg.label)} (ID: <code>${esc(scriptId)}</code>) to <strong>${esc(target)}</strong>. Devices will run it on the next Intune sync; data will appear here as soon as the first device check-in cycle completes (typically within 24 hours).</div>`;
+  const tail = cfg.bannerTail || 'Devices will run it on the next Intune sync; data will appear here as soon as the first device check-in cycle completes (typically within 24 hours).';
+  $(cfg.bannerEl).innerHTML = `<div class="notice-banner" style="margin-bottom:14px;">✓ Deployed ${esc(cfg.label)} (ID: <code>${esc(scriptId)}</code>) to <strong>${esc(target)}</strong>. ${esc(tail)}</div>`;
 }
 
+$('btnBitlockerDeploy').addEventListener('click', () => openMeteringDeployModal('bitlocker'));
 $('btnMeteringDeploy').addEventListener('click', () => openMeteringDeployModal('metering'));
 $('btnMeteringRedeploy').addEventListener('click', () => openMeteringDeployModal('metering'));
 $('btnMeteringDeployClose').addEventListener('click', closeMeteringDeployModal);

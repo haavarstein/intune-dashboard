@@ -1,4 +1,10 @@
-# Software Metering — collection script
+# Proactive Remediation scripts
+
+## BitLocker
+
+`bitlocker-detect.ps1` and `bitlocker-remediate.ps1` are the pair behind **BitLocker → ⚡ Deploy remediation**. Deploy from the dashboard. Both run as SYSTEM. The device log is `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\IntuneDashboard-BitLocker.log`. The recovery password is not logged. After a successful escrow the detection script stays quiet while `IntuneDashboard-BitLocker.stamp` in that same folder lists the current recovery protector id. Delete the stamp to force another backup to Entra.
+
+## Software Metering — collection script
 
 PowerShell detection script for THE Intune Dashboard's Software Metering sub-tab. Reports per-user application last-execution data on Windows devices, agentless, via Microsoft's existing Intune Management Extension.
 
