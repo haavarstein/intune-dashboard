@@ -8720,6 +8720,23 @@ let mdRemediateB64 = null;
 let mdSelectedGroup = null;
 let mdSearchTimer = null;
 let mdDeploying = false;
+let mdDeployDone = false;
+
+function markMdDeployDone() {
+  mdDeployDone = true;
+  $('mdBtnCancel').style.display = 'none';
+  const btn = $('mdBtnDeploy');
+  btn.disabled = false;
+  btn.textContent = 'OK';
+}
+
+function resetMdDeployButtons() {
+  mdDeployDone = false;
+  $('mdBtnCancel').style.display = '';
+  const btn = $('mdBtnDeploy');
+  btn.disabled = false;
+  btn.textContent = 'Deploy';
+}
 let mdExistingScriptId = null;
 
 async function openMeteringDeployModal(mode) {
@@ -8748,6 +8765,7 @@ async function openMeteringDeployModal(mode) {
   $('mdScriptSize').textContent = 'loading…';
   mdSelectedGroup = null;
   mdExistingScriptId = null;
+  resetMdDeployButtons();
   document.querySelector('input[name="mdTarget"][value="group"]').checked = true;
   syncMdGroupRow();
   $('meteringDeployModal').classList.add('show');
@@ -9007,6 +9025,7 @@ async function confirmMeteringDeploy() {
     if (createResult.kind === 'pending') {
       $('mdError').innerHTML = `<div class="notice-banner"><strong>Submitted for Multi-Admin Approval.</strong> An admin must approve in <em>Tenant administration → Multi Admin Approval → Access requests</em>. Once approved, Intune creates the script automatically. After that, finish the deploy by either:<br><br>1. <strong>Re-running Auto-deploy</strong> here — the conflict modal will detect the now-created script and "Reuse existing" links the GUID; then create the assignment separately in Intune admin.<br><br>2. Or <strong>going to Intune admin → Devices → Scripts and remediations → [your script] → Properties</strong> to set the assignment manually.</div>`;
       $('mdError').style.display = '';
+      markMdDeployDone();
       return;
     }
     const scriptId = createResult.data.id;
@@ -9029,24 +9048,31 @@ async function confirmMeteringDeploy() {
       }],
     };
     const assignResult = await postWithMaa(`beta/deviceManagement/deviceHealthScripts/${encodeURIComponent(scriptId)}/assign`, assignBody, `assign ${MD_MODES[mdMode].label}`);
+    const targetLabel = targetType === 'all' ? 'All Devices' : mdSelectedGroup.displayName;
     if (assignResult.kind === 'pending') {
       saveMeteringScriptIdToActiveCustomer(scriptId);
-      closeMeteringDeployModal();
       showMeteringDeployedBanner(scriptId, '(created; assignment submitted for Multi-Admin Approval — devices will start reporting once an admin approves)');
+      $('mdError').innerHTML = `<div class="notice-banner">Created. The assignment is waiting for Multi-Admin Approval. Click OK to close.</div>`;
+      $('mdError').style.display = '';
+      markMdDeployDone();
       return;
     }
 
     saveMeteringScriptIdToActiveCustomer(scriptId);
-    closeMeteringDeployModal();
-    showMeteringDeployedBanner(scriptId, targetType === 'all' ? 'All Devices' : mdSelectedGroup.displayName);
+    showMeteringDeployedBanner(scriptId, targetLabel);
     MD_MODES[mdMode].afterDeploy();
+    $('mdError').innerHTML = `<div class="notice-banner">Deployed to <strong>${esc(targetLabel)}</strong>. Click OK to close.</div>`;
+    $('mdError').style.display = '';
+    markMdDeployDone();
   } catch (e) {
     console.error('Auto-deploy failed', e);
     showMdError(e.message || String(e));
   } finally {
     mdDeploying = false;
-    btn.disabled = false;
-    btn.textContent = 'Deploy';
+    if (!mdDeployDone) {
+      btn.disabled = false;
+      btn.textContent = 'Deploy';
+    }
   }
 }
 
@@ -9113,7 +9139,10 @@ $('btnMeteringDeploy').addEventListener('click', () => openMeteringDeployModal('
 $('btnMeteringRedeploy').addEventListener('click', () => openMeteringDeployModal('metering'));
 $('btnMeteringDeployClose').addEventListener('click', closeMeteringDeployModal);
 $('mdBtnCancel').addEventListener('click', closeMeteringDeployModal);
-$('mdBtnDeploy').addEventListener('click', confirmMeteringDeploy);
+$('mdBtnDeploy').addEventListener('click', () => {
+  if (mdDeployDone) { closeMeteringDeployModal(); return; }
+  confirmMeteringDeploy();
+});
 $('mdBtnReuse').addEventListener('click', reuseExistingMeteringScript);
 $('mdBtnReplace').addEventListener('click', replaceExistingMeteringScript);
 $('mdBtnRename').addEventListener('click', () => {
