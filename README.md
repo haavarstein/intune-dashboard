@@ -85,7 +85,7 @@ Requested only on first use of the matching action:
 |-------|--------|
 | `DeviceManagementApps.ReadWrite.All` | Delete apps; MAA approve/reject/complete (apps) |
 | `Mail.Send` | MAA notification emails from your mailbox |
-| `DeviceManagementScripts.ReadWrite.All` | Auto-deploy metering / AI scan / BitLocker / IME check-in scripts |
+| `DeviceManagementScripts.ReadWrite.All` | Auto-deploy metering / AI scan / BitLocker / .NET cleanup / IME check-in scripts |
 | `Directory.AccessAsUser.All` | Restore soft-deleted Entra devices |
 | `User.RevokeSessions.All` / `User.EnableDisableAccount.All` | Stale users actions |
 | `DeviceManagementManagedDevices.PrivilegedOperations.All` | On-demand IME check-in |

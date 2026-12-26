@@ -4,6 +4,10 @@
 
 `bitlocker-detect.ps1` and `bitlocker-remediate.ps1` are the pair behind **BitLocker → ⚡ Deploy remediation**. Deploy from the dashboard. Both run as SYSTEM. The device log is `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\IntuneDashboard-BitLocker.log`. The recovery password is not logged. After a successful escrow the detection script stays quiet while `IntuneDashboard-BitLocker.stamp` in that same folder lists the current recovery protector id. Delete the stamp to force another backup to Entra.
 
+## .NET cleanup
+
+`dotnet-cleanup-detect.ps1` and `dotnet-cleanup-remediate.ps1` are the pair behind **Drift & Compliance → ⚡ Clean up .NET**. On each PC they keep the newest patch of each .NET major, separately for the runtime, the Windows Desktop Runtime, ASP.NET Core, the host, and the hosting bundle, and for x64, x86, and arm64. .NET Framework, SDKs, and targeting packs are not uninstalled. A newer major does not remove an older major. The log is `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\IntuneDashboard-DotNetCleanup.log`.
+
 ## Software Metering — collection script
 
 PowerShell detection script for THE Intune Dashboard's Software Metering sub-tab. Reports per-user application last-execution data on Windows devices, agentless, via Microsoft's existing Intune Management Extension.
