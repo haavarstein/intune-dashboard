@@ -1548,7 +1548,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
       </div><!-- /intuneSubPosture -->
 
       <div id="intuneSubDrift" style="display:none;">
-        <div class="tab-hint">Fleet-wide software version drift via Defender. Catches cross-product-family drift (.NET 8 vs 9, Snagit major versions) Intune's reports can't see. Requires Defender for Endpoint P2 or M365 E5, and the Security Administrator role. <strong>⚡ Clean up .NET</strong> deploys one proactive remediation that, on each PC, uninstalls older patches of the same .NET major and leaves the newest. .NET Framework is not removed. Log: <code>C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\IntuneDashboard-DotNetCleanup.log</code>.</div>
+        <div class="tab-hint">Fleet-wide software version drift via Defender. Catches cross-product-family drift (.NET 8 vs 9, Snagit major versions) Intune's reports can't see. Requires Defender for Endpoint P2 or M365 E5, and the Security Administrator role. <strong>⚡ Clean up .NET</strong> deploys one proactive remediation that uninstalls every .NET runtime below 10 (end of support) and, for .NET 10, leaves only the newest patch. .NET Framework is not removed. Log: <code>C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\IntuneDashboard-DotNetCleanup.log</code>.</div>
         <h2 style="margin: 0 0 16px 0; font-size: 22px;">Software Version Drift &amp; Compliance</h2>
 
         <!-- KPI tiles -->
@@ -1592,7 +1592,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
             <h2>Software version drift</h2>
             <div class="controls">
               <input type="text" class="search" id="driftFilter" placeholder="Search software, vendor…">
-              <span style="cursor:pointer; color:var(--accent); font-weight:600; font-size:13px;" id="btnDriftDeploy" title="Uninstall older .NET patches on each PC and keep the newest patch of each major">⚡ Clean up .NET…</span>
+              <span style="cursor:pointer; color:var(--accent); font-weight:600; font-size:13px;" id="btnDriftDeploy" title="Uninstall .NET below 10 (end of support) and keep the newest .NET 10 patch">⚡ Clean up .NET…</span>
               <span style="cursor:pointer; color:var(--accent); font-weight:600; font-size:13px;" id="btnDriftRefresh">↻ Refresh</span>
               <span style="cursor:pointer; color:var(--accent); font-weight:600; font-size:13px;" id="btnDriftExport">⬇ Export CSV</span>
             </div>
@@ -8714,7 +8714,7 @@ const MD_MODES = {
   dotnet: {
     title: 'Deploy .NET cleanup',
     name: 'THE Intune Dashboard - .NET cleanup',
-    description: `Removes older patches of Microsoft .NET Runtime, Windows Desktop Runtime, ASP.NET Core Runtime, the .NET Host, and the Windows Server Hosting bundle. For each family, architecture, and major (6, 8, 9, 10, …) only the newest patch stays. A newer major does not remove an older major, and .NET Framework, SDKs, and targeting packs are left installed.
+    description: `Removes Microsoft .NET runtimes that the security inventory marks as end of support: every major below 10 (runtime, Windows Desktop Runtime, ASP.NET Core, the .NET Host, and the Windows Server Hosting bundle). For .NET 10, only the newest patch of each family and architecture stays. .NET Framework is left installed.
 
 Per-run progress is logged to:
 C:\\ProgramData\\Microsoft\\IntuneManagementExtension\\Logs\\IntuneDashboard-DotNetCleanup.log
@@ -8725,8 +8725,8 @@ Source: github.com/haavarstein/intune-dashboard`,
     idField: null,
     label: '.NET cleanup',
     bannerEl: 'driftError',
-    bannerTail: 'Devices run it as SYSTEM on the next Intune sync. Older patches of the same .NET major are uninstalled. .NET Framework is not removed. Log: C:\\ProgramData\\Microsoft\\IntuneManagementExtension\\Logs\\IntuneDashboard-DotNetCleanup.log',
-    footnote: 'This creates a Proactive Remediation with a detection script and a remediation script, both run as SYSTEM in 64-bit PowerShell. Detection exits 1 when a PC has more than one patch of the same .NET major. On first use this requires re-consent for the DeviceManagementScripts.ReadWrite.All scope.',
+    bannerTail: 'Devices run it as SYSTEM on the next Intune sync. .NET below 10 is uninstalled. The newest .NET 10 patch stays. .NET Framework is not removed. Log: C:\\ProgramData\\Microsoft\\IntuneManagementExtension\\Logs\\IntuneDashboard-DotNetCleanup.log',
+    footnote: 'This creates a Proactive Remediation with a detection script and a remediation script, both run as SYSTEM in 64-bit PowerShell. Detection exits 1 when a PC still has a .NET runtime below 10, or an older .NET 10 patch. On first use this requires re-consent for the DeviceManagementScripts.ReadWrite.All scope.',
     afterDeploy: () => {}
   }
 };

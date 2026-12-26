@@ -6,7 +6,7 @@
 
 ## .NET cleanup
 
-`dotnet-cleanup-detect.ps1` and `dotnet-cleanup-remediate.ps1` are the pair behind **Drift & Compliance → ⚡ Clean up .NET**. On each PC they keep the newest patch of each .NET major, separately for the runtime, the Windows Desktop Runtime, ASP.NET Core, the host, and the hosting bundle, and for x64, x86, and arm64. .NET Framework, SDKs, and targeting packs are not uninstalled. A newer major does not remove an older major. The log is `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\IntuneDashboard-DotNetCleanup.log`.
+`dotnet-cleanup-detect.ps1` and `dotnet-cleanup-remediate.ps1` are the pair behind **Drift & Compliance → ⚡ Clean up .NET**. On each PC they uninstall .NET runtimes whose major is below 10 (end of support) and keep the newest .NET 10 patch, separately for the runtime, the Windows Desktop Runtime, ASP.NET Core, the host, and the hosting bundle, and for x64, x86, and arm64. .NET Framework is not uninstalled. The log is `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\IntuneDashboard-DotNetCleanup.log`.
 
 ## Software Metering — collection script
 

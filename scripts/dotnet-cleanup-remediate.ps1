@@ -1,10 +1,8 @@
 # THE Intune Dashboard - .NET cleanup (remediation)
 # Run as SYSTEM, 64-bit PowerShell, signature check off.
-# For each runtime family, architecture, and major version, uninstalls every
-# older patch and leaves the newest. .NET Framework, SDKs, and targeting packs
-# are left installed. A newer major does not remove an older major: Desktop
-# Runtime 8 stays when Desktop Runtime 10 is also installed, because apps pin
-# to a major.
+# Uninstalls every .NET runtime whose major is below 10. Those lines are end
+# of support. For .NET 10, uninstalls older patches and leaves the newest of
+# each family and architecture. .NET Framework is left installed.
 # Log: C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\IntuneDashboard-DotNetCleanup.log
 
 $ErrorActionPreference = 'Stop'
@@ -82,7 +80,11 @@ function Invoke-QuietUninstall {
 try {
     $installs = @(Get-DotNetInstalls)
     $remove = [System.Collections.Generic.List[object]]::new()
-    foreach ($group in @($installs | Group-Object Family, Arch, Major)) {
+    foreach ($eos in @($installs | Where-Object { $_.Major -lt 10 })) {
+        Write-NetLog ("EOS (below 10): {0}" -f $eos.Name)
+        $remove.Add($eos)
+    }
+    foreach ($group in @($installs | Where-Object { $_.Major -ge 10 } | Group-Object Family, Arch, Major)) {
         $newest = $group.Group | Sort-Object Version -Descending | Select-Object -First 1
         Write-NetLog ("Keep {0}" -f $newest.Name)
         foreach ($old in @($group.Group | Where-Object { $_.Version -lt $newest.Version })) { $remove.Add($old) }
