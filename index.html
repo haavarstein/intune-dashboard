@@ -969,7 +969,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
       </div><!-- /intuneSubAutopilot -->
 
       <div id="intuneSubBitlocker" style="display:none;">
-        <div class="tab-hint">BitLocker escrow audit — Windows devices that report as encrypted in Intune cross-referenced with recovery keys actually backed up in Entra. Split into three risk tiers: <strong>Encrypted + Key</strong> (fully protected), <strong>Encrypted, no key</strong> (critical — real data-loss risk if the drive fails), and <strong>Not encrypted</strong> (policy non-compliance). <strong>⚡ Deploy remediation</strong> creates one proactive remediation for this tenant (detect + remediate, run as SYSTEM) so you do not write a new script per customer. The device log is <code>C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\IntuneDashboard-BitLocker.log</code>.</div>
+        <div class="tab-hint">BitLocker escrow audit — Windows devices that report as encrypted in Intune cross-referenced with recovery keys actually backed up in Entra. Split into three risk tiers: <strong>Encrypted + Key</strong> (fully protected), <strong>Encrypted, no key</strong> (critical — real data-loss risk if the drive fails), and <strong>Not encrypted</strong> (policy non-compliance). A device whose model starts with Cloud PC is a Windows 365 PC. It stays in the list and is left out of <strong>Not encrypted</strong>, because Windows 365 already encrypts that disk and Intune still reports it as off. <strong>⚡ Deploy remediation</strong> creates one proactive remediation for this tenant (detect + remediate, run as SYSTEM) so you do not write a new script per customer. The device log is <code>C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\IntuneDashboard-BitLocker.log</code>.</div>
         <div class="tiles">
           <div class="tile" data-bl-tile="" style="cursor:pointer;" title="Show all devices">
             <div class="tile-label">Windows devices</div>
@@ -986,7 +986,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
             <div class="tile-value" id="blTileGap">0</div>
             <div class="tile-sub">critical — no recovery</div>
           </div>
-          <div class="tile tile-warn" data-bl-tile="not-encrypted" style="cursor:pointer;" title="Filter: devices not encrypted (policy non-compliance)">
+          <div class="tile tile-warn" data-bl-tile="not-encrypted" style="cursor:pointer;" title="Filter: devices not encrypted. Cloud PCs are not included.">
             <div class="tile-label">Not encrypted</div>
             <div class="tile-value" id="blTileNotEnc">0</div>
             <div class="tile-sub">policy gap</div>
@@ -1018,6 +1018,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
                 <option value="encrypted-with-key">Encrypted + Key (safe)</option>
                 <option value="gap">Encrypted, no key (critical)</option>
                 <option value="not-encrypted">Not encrypted</option>
+                <option value="cloud-pc">Cloud PC</option>
                 <option value="encrypted-any">Encrypted (any)</option>
                 <option value="key-escrowed-any">Keys escrowed</option>
                 <option value="no-entra-link">No Entra device link</option>
@@ -6019,6 +6020,10 @@ function isServicingNoise(name) {
   return false;
 }
 
+function isCloudPc(device) {
+  return String((device && device.model) || '').trim().toLowerCase().startsWith('cloud pc');
+}
+
 function overviewFix(score, jump, title, detail, difficulty, scope, query, kind) {
   return {
     score,
@@ -6035,7 +6040,7 @@ function overviewFix(score, jump, title, detail, difficulty, scope, query, kind)
 let overviewReport = null;
 
 async function collectOverviewScan() {
-  const select = 'id,isEncrypted,azureADDeviceId,managementCertificateExpirationDate,freeStorageSpaceInBytes';
+  const select = 'id,isEncrypted,azureADDeviceId,managementCertificateExpirationDate,freeStorageSpaceInBytes,model';
   const filter = encodeURIComponent("operatingSystem eq 'Windows'");
   const basePath = `beta/deviceManagement/managedDevices?$select=${select}&$filter=${filter}`;
   const skipped = [];
@@ -6097,7 +6102,7 @@ async function collectOverviewScan() {
       if (d.isEncrypted) {
         const n = keyCount.get((d.azureADDeviceId || '').toLowerCase()) || 0;
         if (!n) out.keyGap++;
-      } else {
+      } else if (!isCloudPc(d)) {
         out.notEncrypted++;
       }
     }
@@ -6191,7 +6196,7 @@ function buildOverviewFixes(base, scan) {
   if (scan.notEncrypted > 0) {
     items.push(overviewFix(scan.notEncrypted, 'bitlocker',
       `Turn on BitLocker for ${nDev(scan.notEncrypted)}`,
-      'A BitLocker policy can start encryption. The device needs a TPM and a reboot. Expect a short interruption for the user.',
+      'A BitLocker policy can start encryption. The device needs a TPM and a reboot. Expect a short interruption for the user. Cloud PCs are not included. Windows 365 already encrypts those disks, and Intune still reports them as not encrypted.',
       4));
   }
   if (scan.secureBootOff > 0) {
@@ -10486,6 +10491,7 @@ let bitlockerSortKey = 'gap';
 let bitlockerSortDir = 'desc';
 
 function bitlockerStateOf(r) {
+  if (isCloudPc(r) && !r.isEncrypted) return 'cloud-pc';
   if (!r.azureADDeviceId) return 'no-entra-link';
   if (r.isEncrypted && r.keyCount === 0) return 'gap';
   if (r.isEncrypted && r.keyCount > 0) return 'encrypted-with-key';
@@ -10497,6 +10503,7 @@ function bitlockerStateBadge(state) {
     'gap':                { label: 'Gap', bg: '#fdecec', border: '#f5b5b5', color: '#8a2020' },
     'encrypted-with-key': { label: 'OK', bg: '#e7f6ec', border: '#a7d7b5', color: '#1f5d33' },
     'not-encrypted':      { label: 'Not encrypted', bg: '#fff8e6', border: '#f0d090', color: '#704500' },
+    'cloud-pc':           { label: 'Cloud PC', bg: '#f5f1ea', border: '#ece8e1', color: '#4a4a4f' },
     'no-entra-link':      { label: 'No Entra link', bg: '#f5f1ea', border: '#ece8e1', color: '#4a4a4f' }
   };
   const m = map[state];
@@ -10586,6 +10593,7 @@ function renderBitlockerTiles() {
   let total = 0, encrypted = 0, safe = 0, gap = 0, notEncrypted = 0;
   for (const r of bitlockerRows) {
     total++;
+    if (isCloudPc(r) && !r.isEncrypted) continue;
     if (r.isEncrypted) {
       encrypted++;
       if (r.keyCount > 0) safe++; else gap++;
@@ -10693,8 +10701,8 @@ function renderBitlockerTable() {
           <td>${esc(r.userPrincipalName) || '—'}</td>
           <td>${esc(r.osVersion) || '—'}</td>
           <td>${esc(r.model) || '—'}</td>
-          <td>${r.isEncrypted ? bitlockerStateBadge(state === 'gap' ? 'gap' : 'encrypted-with-key') : bitlockerStateBadge('not-encrypted')}</td>
-          <td>${r.keyCount > 0 ? r.keyCount : (r.azureADDeviceId ? '0' : bitlockerStateBadge('no-entra-link'))}</td>
+          <td>${state === 'cloud-pc' ? bitlockerStateBadge('cloud-pc') : (r.isEncrypted ? bitlockerStateBadge(state === 'gap' ? 'gap' : 'encrypted-with-key') : bitlockerStateBadge('not-encrypted'))}</td>
+          <td>${state === 'cloud-pc' ? '—' : (r.keyCount > 0 ? r.keyCount : (r.azureADDeviceId ? '0' : bitlockerStateBadge('no-entra-link')))}</td>
           <td class="date">${r.lastSync ? new Date(r.lastSync).toLocaleString() : '—'}</td>
         </tr>
       `;
