@@ -10,7 +10,7 @@ This file is the former long README, kept so operational detail is not lost when
 A clean, client-side dashboard with four tabs:
 
 1. **Local** — visualize a Windows uninstall-registry export from a single machine. Accepts a PowerShell-generated CSV *or* the `.reg` files from an Intune **Collect diagnostics** bundle (drop one or both `.reg` files at once).
-2. **Intune** — sign in with your Microsoft account and inspect your tenant live. Twenty-two sub-tabs: Overview, Installed, Approvals, Failed Install, Required Install, Required Uninstall, Hardware, Disk space, App versions, Autopilot, BitLocker, **Secure Boot**, Management health, Assignments, Posture, Remediation, Software Metering, Vulnerabilities (P2/E5), Drift & Compliance (P2/E5), Soft-deleted (Entra recycle bin), Stale users (P1), and AI agents (P2/E5).
+2. **Intune** — sign in with your Microsoft account and inspect your tenant live. Twenty-three sub-tabs: Overview, Installed, Approvals, Failed Install, Required Install, Required Uninstall, Hardware, Disk space, App versions, Autopilot, BitLocker, **Secure Boot**, Management health, Assignments, Posture, Remediation, Software Metering, Vulnerabilities (P2/E5), Drift & Compliance (P2/E5), Soft-deleted (Entra recycle bin), Stale users (P1), AI agents (P2/E5), and MCP Activity.
 3. **Analyze** — drop in Intune log files (IME, AgentExecutor, MSI verbose, etc.) and get an AI-powered diagnosis.
 4. **Settings** — manage a list of customers (for MSP multi-tenant workflows), configure the Claude and/or xAI API key, pick the Analyze provider (Claude or Grok), and pick the model used for the optional AI features.
 
@@ -30,7 +30,7 @@ A clean, client-side dashboard with four tabs:
 
 ### Intune tab (Graph API)
 
-Sign in once with MSAL — all twenty-two sub-tabs share the same session.
+Sign in once with MSAL — all twenty-three sub-tabs share the same session. The MCP Activity sub-tab also asks for a Log Analytics token the first time it queries.
 
 **Overview** *(default sub-tab on sign-in)* — single-screen tenant health summary, framed for MSP customer-review meetings.
 
@@ -203,6 +203,14 @@ Because the preview's hunting schema is in flux, the tab tries Defender hunting 
 - **⬇ Export CSV** of the current filtered view, shaped to whichever view is active.
 - Lazy-loaded on first open; **↻ Refresh** forces a re-fetch.
 
+**MCP Activity** — what the [Microsoft MCP Server for IT Admins](https://learn.microsoft.com/en-us/graph/mcp-server/overview) actually called in this tenant. The tab runs Microsoft's published Kusto query against `MicrosoftGraphActivityLogs`, filtered to that server's app id `e8c77dc2-69b3-43f4-bc51-3213c9d915b4`, for the last 30 days, and shows Time, User, Method, Request URI, Scopes, and HTTP status.
+
+> ⚠️ **Setup required.** These rows are not a Graph API. An admin turns on **Microsoft Graph activity logs** and sends them to a Log Analytics workspace (Entra ID P1 or P2). Paste that workspace id on the tab. It is stored in this browser for the signed-in account (`intuneDash.graphActivityWorkspace`). The first query asks for the Log Analytics delegated scope `https://api.loganalytics.io/Data.Read` (not requested at Graph sign-in). The signed-in account also needs the Azure **Log Analytics Reader** role on that workspace. The table shows the latest 1,000 calls. User object ids are resolved to name and UPN with the existing `User.Read.All` scope when Graph allows it.
+
+- **KPI tiles**: **Requests** · **Writes** (amber — POST, PUT, PATCH, DELETE) · **Failed** (red — HTTP status 400 and above) · **Users** (distinct `UserId`). The first three filter the table.
+- Sortable table. **⬇ Export CSV** of the current filtered view. **↻ Refresh** re-runs the query.
+- Lazy-loaded on first open. Switching customer clears the rows and loads that account's saved workspace id.
+
 **Disk space** — Win32 app requirement-rule pre-flight. The Intune Win32 `Disk space required (MB)` requirement rule silently marks devices as **Requirements not met** or **Not Applicable** when free space is below the rule — no obvious error in the Intune console, just a missing install. This tab lists Windows devices below a chosen free-space threshold so you can find the silent victims before they call helpdesk. Background context for *why* this matters in 2025–2026: Microsoft incident **IT1168328** (the Intune Store / WinGet log bloat bug) silently filled `%windir%\Temp\WinGet\defaultState`, and Windows 11 24H2 upgrades have pushed disk pressure up across the fleet.
 
 - **KPI tiles**: Windows devices in scope · **< 1 GB free** (red, emergency / Windows breaking) · **< 5 GB free** (amber, at-risk / common helpdesk pain) · **< 20 GB free** (yellow, watch / proactive monitoring band) · **Lowest free** (worst offender in the fleet, with device name). The three coloured tiles are click-to-filter; click again to clear.
@@ -304,7 +312,7 @@ Click any tile to drill into the full list with deep-links into the Intune admin
 4. The **Overview** sub-tab loads first, with the tenant health summary
 5. Click any other sub-tab — Installed, Failed Install, Hardware, Assignments, etc. — to drill in
 
-Everything runs in your browser. CSV data never leaves your machine. Intune data is fetched directly from `graph.microsoft.com` to your browser — it does not pass through any server.
+Everything runs in your browser. CSV data never leaves your machine. Intune data is fetched directly from `graph.microsoft.com` to your browser, and the MCP Activity tab reads Log Analytics at `api.loganalytics.io`. Neither call passes through a server for this site.
 
 ## Connecting to Intune
 
@@ -328,6 +336,7 @@ When you click **Sign in with Microsoft**, the dashboard uses MSAL.js to open a 
 **Optional just-in-time read scopes (not at sign-in):**
 
 - `Policy.Read.All` — Posture Conditional Access section only; granted via the tab’s **Grant** button (`ensureScopeToken`)
+- `https://api.loganalytics.io/Data.Read` — MCP Activity sub-tab only. A Log Analytics token, not a Graph scope, requested the first time that tab runs its query. Azure **Log Analytics Reader** on the workspace is still required; the scope alone does not grant it
 
 **Just-in-time write scopes (not requested at sign-in):** each is requested via a consent popup the first time you use the matching write action in a session, so read-only viewers never carry write permissions.
 
@@ -385,6 +394,7 @@ Everything requested at sign-in is read-only; all write scopes are just-in-time.
 - `GET /beta/deviceManagement/managedDevices?$select=...` — device inventory list. Hardware sub-tab uses the full property set (manufacturer/model/RAM/storage/etc); Overview sub-tab calls it with a lightweight `id,osVersion,operatingSystem,lastSyncDateTime` selection only, skipping the per-device RAM fan-out.
 - `GET /beta/deviceManagement/managedDevices/{id}?$select=physicalMemoryInBytes` — per-device RAM fetch (the list endpoint returns 0 for this field)
 - `POST /v1.0/security/runHuntingQuery` — Defender Advanced Hunting KQL query against `DeviceTvmSoftwareInventory` and `DeviceTvmSoftwareVulnerabilities` (Vulnerabilities sub-tab), against `DeviceTvmSoftwareInventory` grouped by `SoftwareName, SoftwareVendor, SoftwareVersion` (Drift & Compliance sub-tab), and — for the AI agents sub-tab — a source cascade of `AgentsInfo` → `AIAgentsInfo` (`Platform == "LocalAgents"`, parsing `RawAgentInfo`) → `ExposureGraphEdges` (`endpointAiAgent` nodes), plus a `DeviceInfo` device count for the footprint gauge
+- `POST https://api.loganalytics.io/v1/workspaces/{id}/query` — MCP Activity sub-tab. Kusto against `MicrosoftGraphActivityLogs` for the Microsoft MCP Server for IT Admins app id, last 30 days, latest 1,000 rows. `GET /v1.0/users?$filter=id in (…)` resolves `UserId` to display name and UPN when that lookup succeeds
 - `GET /beta/deviceManagement/deviceHealthScripts?$expand=assignments` — proactive remediation scripts with their assignments (Remediation sub-tab, reused by Assignments sub-tab)
 - `GET /beta/deviceManagement/deviceHealthScripts/{id}/deviceRunStates?$expand=managedDevice` — per-device output from the software metering detection script (Software Metering sub-tab) and the AI Agent Scan detection script (AI agents sub-tab fleet-scan source); decoded client-side from base64+gzip
 - `GET /beta/deviceManagement/deviceHealthScripts?$filter=displayName eq '…'` — pre-create idempotency check for the Software Metering ⚡ Auto-deploy button (offers to reuse an existing script with the same name rather than duplicating)

@@ -13,7 +13,7 @@ Client-side Microsoft Intune / Entra ops dashboard for MSPs and admins. Runs in 
 | Tab | Purpose |
 |-----|---------|
 | **Local** | Visualize uninstall registry from CSV or Intune Collect diagnostics `.reg` files |
-| **Intune** | Live tenant: 22 sub-tabs (apps, hardware, MAA, Autopilot, BitLocker, Secure Boot, posture, Defender views, metering, …) |
+| **Intune** | Live tenant: 23 sub-tabs (apps, hardware, MAA, Autopilot, BitLocker, Secure Boot, posture, Defender views, metering, MCP activity, …) |
 | **Analyze** | Drop IME / AgentExecutor / MSI logs → AI triage (optional API key) |
 | **Settings** | MSP customer list, approvers, metering script IDs, Claude/OpenRouter or xAI Grok key |
 
@@ -76,6 +76,7 @@ Pre-registered multi-tenant public client (MSAL.js). Tokens stay in **`sessionSt
 | Scope | Used for |
 |-------|----------|
 | `Policy.Read.All` | **Posture** Conditional Access section only — not requested at sign-in; Grant on the tab |
+| `https://api.loganalytics.io/Data.Read` | **MCP Activity** — read `MicrosoftGraphActivityLogs` in a Log Analytics workspace. Not a Graph scope. Asked the first time that tab queries. The account also needs the **Log Analytics Reader** role on the workspace |
 
 ### Write scopes (just-in-time)
 

@@ -8,6 +8,7 @@ THE Intune Dashboard is a **client-side only** web app (static HTML/JS on GitHub
 |------|----------------|
 | **Local tab** | CSV / `.reg` files are parsed **in the browser**. They are not uploaded to any server. |
 | **Intune tab** | After Microsoft sign-in, the browser calls `graph.microsoft.com` with a user-delegated token. Graph responses stay in page memory / session UI state. |
+| **MCP Activity** | The browser calls `api.loganalytics.io` with a separate user token (`Data.Read`) to read `MicrosoftGraphActivityLogs`. The workspace id is stored in `localStorage`. Rows stay in page memory. |
 | **Analyze / AI error analysis** | Log snippets or error codes are sent from the browser to Anthropic, OpenRouter, or xAI (`api.x.ai`) depending on the provider and key you configure. They do not pass through this project's servers. |
 | **MAA notification email** | Optional: Graph `POST /me/sendMail` from **your** mailbox to approvers you configured. |
 
@@ -27,6 +28,7 @@ THE Intune Dashboard is a **client-side only** web app (static HTML/JS on GitHub
 | `localStorage` (`intuneDashboard:customers`) | MSP customer codes, emails, approver lists, script GUIDs | No tokens |
 | `localStorage` (`intuneDash.claude`) | Optional Claude/OpenRouter and xAI **API keys**, Analyze provider, and model choice | **Yes — treat as a secret** |
 | `localStorage` | Theme preference; AI error-code response cache; last ~10 mail notification log entries | Cached AI text may include operational detail |
+| `localStorage` (`intuneDash.graphActivityWorkspace`) | Log Analytics workspace id per signed-in account, for the MCP Activity tab | No tokens. The id identifies a workspace |
 
 Clear site data for `haavarstein.github.io` (or your local origin) to wipe stored settings and keys.
 

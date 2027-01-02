@@ -278,6 +278,7 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
         <button class="subtab" data-subtab="softdeleted">Soft-Deleted</button>
         <button class="subtab" data-subtab="staleusers">Stale Users (P1)</button>
         <button class="subtab" data-subtab="aiagents">AI Agents (P2/E5)</button>
+        <button class="subtab" data-subtab="graphactivity">MCP Activity</button>
       </div>
 
       <div id="intuneError"></div>
@@ -1794,6 +1795,73 @@ Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
           </div>
         </div>
       </div><!-- /intuneSubAiagents -->
+
+      <div id="intuneSubGraphactivity" style="display:none;">
+        <div class="tab-hint">
+          Microsoft Graph calls made through <strong>Microsoft MCP Server for IT Admins</strong> over the last 30 days. The query is the one Microsoft publishes: <code>MicrosoftGraphActivityLogs</code> filtered to that server's app id <code>e8c77dc2-69b3-43f4-bc51-3213c9d915b4</code>. These rows are not in Microsoft Graph. Entra has to stream <strong>Microsoft Graph activity logs</strong> to a Log Analytics workspace (Entra ID P1 or P2). Paste that workspace id below. The first load asks for <code>Data.Read</code> on the Log Analytics API, and the signed-in account needs <strong>Log Analytics Reader</strong> on the workspace. Writes are POST, PUT, PATCH, and DELETE. Request URIs can contain values that were passed on the call, so treat an export like an audit log. <a href="https://learn.microsoft.com/en-us/graph/mcp-server/overview#logs" target="_blank" rel="noopener noreferrer">Microsoft's query</a> · <a href="https://learn.microsoft.com/en-us/graph/microsoft-graph-activity-logs-overview" target="_blank" rel="noopener noreferrer">turn the logs on</a>.
+        </div>
+        <div class="table-card" style="margin-bottom:16px;">
+          <div class="table-toolbar">
+            <h2>Log Analytics workspace</h2>
+            <div class="controls">
+              <input type="text" class="search" id="gaWorkspaceInput" placeholder="11111111-2222-3333-4444-555555555555" spellcheck="false" style="width:340px; font-family:ui-monospace, monospace;">
+              <span style="cursor:pointer; color:var(--accent); font-weight:600; font-size:13px;" id="btnGaWorkspaceSave">Save &amp; query</span>
+            </div>
+          </div>
+        </div>
+        <div class="tiles" style="grid-template-columns: repeat(4, 1fr);">
+          <div class="tile" data-ga-tile="" style="cursor:pointer;" title="Show every returned call">
+            <div class="tile-label">Requests</div>
+            <div class="tile-value" id="gaTileTotal">—</div>
+            <div class="tile-sub">last 30 days</div>
+          </div>
+          <div class="tile tile-warn" data-ga-tile="writes" style="cursor:pointer;" title="Filter: POST, PUT, PATCH, DELETE">
+            <div class="tile-label">Writes</div>
+            <div class="tile-value" id="gaTileWrites">—</div>
+            <div class="tile-sub">POST PUT PATCH DELETE</div>
+          </div>
+          <div class="tile tile-bad" data-ga-tile="failed" style="cursor:pointer;" title="Filter: HTTP status 400 and above">
+            <div class="tile-label">Failed</div>
+            <div class="tile-value" id="gaTileFailed">—</div>
+            <div class="tile-sub">status ≥ 400</div>
+          </div>
+          <div class="tile" title="Distinct UserId values in the returned rows">
+            <div class="tile-label">Users</div>
+            <div class="tile-value" id="gaTileUsers">—</div>
+            <div class="tile-sub">distinct accounts</div>
+          </div>
+        </div>
+        <div class="table-card">
+          <div class="table-toolbar">
+            <h2>Graph calls</h2>
+            <div class="controls">
+              <input type="text" class="search" id="gaFilter" placeholder="Search user, method, URI, scope, status…">
+              <span style="cursor:pointer; color:var(--accent); font-weight:600; font-size:13px; display:none;" id="btnGaClearKpi" title="Clear KPI selection">✕ Clear KPI</span>
+              <span style="cursor:pointer; color:var(--accent); font-weight:600; font-size:13px;" id="btnGaExport">⬇ Export CSV</span>
+              <span style="cursor:pointer; color:var(--accent); font-weight:600; font-size:13px;" id="btnGaRefresh">↻ Refresh</span>
+            </div>
+          </div>
+          <div id="gaLoading" style="display:none; color:var(--muted); font-size:13px; padding:12px;">Querying MicrosoftGraphActivityLogs…</div>
+          <div id="gaError"></div>
+          <div id="gaNotice"></div>
+          <div id="gaContent" style="display:none;">
+            <table>
+              <thead>
+                <tr>
+                  <th data-ga-sort="TimeGenerated">Time <span class="arrow" id="gaSortTime"></span></th>
+                  <th data-ga-sort="userLabel">User <span class="arrow" id="gaSortUser"></span></th>
+                  <th data-ga-sort="RequestMethod">Method <span class="arrow" id="gaSortMethod"></span></th>
+                  <th data-ga-sort="RequestUri">Request URI <span class="arrow" id="gaSortUri"></span></th>
+                  <th data-ga-sort="Scopes">Scopes <span class="arrow" id="gaSortScopes"></span></th>
+                  <th data-ga-sort="statusNum">Status <span class="arrow" id="gaSortStatus"></span></th>
+                </tr>
+              </thead>
+              <tbody id="gaRows"></tbody>
+            </table>
+            <div class="footer-count"><span id="gaCount">0</span> calls shown</div>
+          </div>
+        </div>
+      </div><!-- /intuneSubGraphactivity -->
 
       <div id="intuneSubDiskspace" style="display:none;">
         <div class="tab-hint">
@@ -3487,6 +3555,8 @@ function resetTenantState() {
   if ($('meteringDrillView')) $('meteringDrillView').style.display = 'none';
   // Overview
   overviewLoaded = false; overviewLoading = false;
+  // MCP Activity (workspace id stays; it is per signed-in account)
+  gaLoaded = false; gaLoading = false; gaRows = []; gaTileFilter = null;
   // PMPC
   pmpcAppIds = new Set(); pmpcAppIdsLoaded = false; pmpcAppIdsPromise = null;
 }
@@ -5801,7 +5871,8 @@ const SUBTAB_CFG = {
   drift:           { panel: 'intuneSubDrift',           load: () => !driftLoaded && loadDriftData() },
   softdeleted:     { panel: 'intuneSubSoftdeleted',     load: () => !softdeletedLoaded && loadSoftdeleted() },
   staleusers:      { panel: 'intuneSubStaleusers',      load: () => !staleusersLoaded && loadStaleUsers() },
-  aiagents:        { panel: 'intuneSubAiagents',        load: () => !aiagentsLoaded && loadAiAgents() }
+  aiagents:        { panel: 'intuneSubAiagents',        load: () => !aiagentsLoaded && loadAiAgents() },
+  graphactivity:   { panel: 'intuneSubGraphactivity',   load: () => !gaLoaded && loadGraphActivity() }
 };
 
 function switchSubtab(name) {
@@ -15149,6 +15220,323 @@ document.querySelectorAll('#intuneSubAiagents [data-ai-tile]').forEach(tile => {
 $('aiTileNamesTile').addEventListener('click', () => {
   $('aiagentsViewMode').value = 'byagent';
   $('aiagentsViewMode').dispatchEvent(new Event('change', { bubbles: true }));
+});
+
+// ============================================================
+// MCP Activity — MicrosoftGraphActivityLogs for the IT Admin MCP server.
+// The app id is Microsoft's published MCP server id, not a customer object.
+// Rows live in Log Analytics, so this tab uses a separate resource token.
+// ============================================================
+const GA_APP_ID = 'e8c77dc2-69b3-43f4-bc51-3213c9d915b4';
+const GA_SCOPE = 'https://api.loganalytics.io/Data.Read';
+const GA_WS_KEY = 'intuneDash.graphActivityWorkspace';
+const GA_TAKE = 1000;
+const GA_WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+let gaLoaded = false;
+let gaLoading = false;
+let gaRows = [];
+let gaCapped = false;
+let gaTileFilter = null;
+let gaSortKey = 'TimeGenerated';
+let gaSortDir = 'desc';
+
+function gaUpn() {
+  const account = msalApp && msalApp.getActiveAccount();
+  return ((account && account.username) || '').toLowerCase();
+}
+
+function gaWsMap() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(GA_WS_KEY) || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch { return {}; }
+}
+
+function gaWorkspaceId() {
+  const id = gaWsMap()[gaUpn()];
+  return typeof id === 'string' ? id.trim() : '';
+}
+
+function gaSaveWorkspace(id) {
+  const map = gaWsMap();
+  const upn = gaUpn();
+  if (!upn) return;
+  if (id) map[upn] = id;
+  else delete map[upn];
+  localStorage.setItem(GA_WS_KEY, JSON.stringify(map));
+}
+
+function gaIsWrite(row) {
+  return GA_WRITE_METHODS.has(String(row.RequestMethod || '').toUpperCase());
+}
+
+function gaIsFailed(row) {
+  return row.statusNum >= 400;
+}
+
+function gaFmtTime(v) {
+  if (!v) return '—';
+  const d = new Date(v);
+  if (isNaN(d.getTime())) return String(v);
+  return d.toLocaleString();
+}
+
+function gaErrorText(status, body) {
+  let msg = body || ('Log Analytics ' + status);
+  try {
+    const j = JSON.parse(body);
+    const inner = j.error && ((j.error.innererror && j.error.innererror.message) || j.error.message);
+    if (inner) msg = inner;
+  } catch (_) { /* body is already text */ }
+  if (status === 401 || status === 403) {
+    return msg + ' The signed-in account needs the Log Analytics Reader role on this workspace.';
+  }
+  if (/MicrosoftGraphActivityLogs/i.test(msg) && /resolve table|does not exist|Failed to resolve/i.test(msg)) {
+    return 'This workspace has no MicrosoftGraphActivityLogs table. In Entra, add a diagnostic setting that sends Microsoft Graph activity logs to this workspace.';
+  }
+  return msg;
+}
+
+function gaLaRows(json) {
+  const table = (json && json.tables && json.tables[0]) || null;
+  if (!table || !Array.isArray(table.rows)) return [];
+  const cols = (table.columns || []).map(c => c.name);
+  return table.rows.map(r => {
+    const o = {};
+    cols.forEach((name, i) => { o[name] = r[i]; });
+    const status = Number(o.ResponseStatusCode);
+    o.statusNum = Number.isFinite(status) ? status : -1;
+    o.userLabel = o.UserId || '';
+    return o;
+  });
+}
+
+async function gaToken() {
+  if (!msalApp) throw new Error('not signed in');
+  const account = msalApp.getActiveAccount();
+  const ok = (r) => (r && r.scopes || []).some(s => /data\.read$/i.test(s));
+  try {
+    const r = await msalApp.acquireTokenSilent({ scopes: [GA_SCOPE], account });
+    if (ok(r)) return r.accessToken;
+  } catch (_) { /* consent popup on first use */ }
+  const r = await msalApp.acquireTokenPopup({ scopes: [GA_SCOPE], account });
+  if (!ok(r)) throw new Error('Consent for Log Analytics Data.Read was not granted.');
+  return r.accessToken;
+}
+
+async function gaResolveUsers(rows) {
+  const ids = [...new Set(rows.map(r => r.UserId).filter(id => GUID_RX.test(id || '')))];
+  const map = {};
+  for (let i = 0; i < ids.length; i += 15) {
+    const chunk = ids.slice(i, i + 15);
+    const filter = 'id in (' + chunk.map(id => "'" + id + "'").join(',') + ')';
+    try {
+      const json = await graphGet(
+        'v1.0/users?$select=id,displayName,userPrincipalName&$count=true&$filter=' + encodeURIComponent(filter),
+        { headers: { ConsistencyLevel: 'eventual' } }
+      );
+      for (const u of (json && json.value) || []) {
+        if (u && u.id) map[u.id.toLowerCase()] = u;
+      }
+    } catch (e) {
+      console.warn('MCP activity user lookup failed', e.message || e);
+      break;
+    }
+  }
+  for (const row of rows) {
+    const u = map[(row.UserId || '').toLowerCase()];
+    if (!u) continue;
+    row.displayName = u.displayName || '';
+    row.userPrincipalName = u.userPrincipalName || '';
+    row.userLabel = row.userPrincipalName || row.displayName || row.UserId;
+  }
+}
+
+function applyGaFilters(rows) {
+  let out = rows;
+  if (gaTileFilter === 'writes') out = out.filter(gaIsWrite);
+  else if (gaTileFilter === 'failed') out = out.filter(gaIsFailed);
+  const q = ($('gaFilter').value || '').trim().toLowerCase();
+  if (q) {
+    out = out.filter(r => [
+      r.userLabel, r.displayName, r.userPrincipalName, r.UserId,
+      r.RequestMethod, r.RequestUri, r.Scopes, r.ResponseStatusCode
+    ].some(v => String(v == null ? '' : v).toLowerCase().includes(q)));
+  }
+  const dir = gaSortDir === 'asc' ? 1 : -1;
+  const key = gaSortKey;
+  out = out.slice().sort((a, b) => {
+    const av = a[key];
+    const bv = b[key];
+    if (key === 'statusNum' || key === 'TimeGenerated') {
+      const an = key === 'TimeGenerated' ? Date.parse(av) || 0 : (av ?? -1);
+      const bn = key === 'TimeGenerated' ? Date.parse(bv) || 0 : (bv ?? -1);
+      return (an - bn) * dir;
+    }
+    return String(av == null ? '' : av).localeCompare(String(bv == null ? '' : bv)) * dir;
+  });
+  return out;
+}
+
+function renderGraphActivity() {
+  const writes = gaRows.filter(gaIsWrite).length;
+  const failed = gaRows.filter(gaIsFailed).length;
+  const users = new Set(gaRows.map(r => r.UserId || '')).size;
+  $('gaTileTotal').textContent = gaRows.length;
+  $('gaTileWrites').textContent = writes;
+  $('gaTileFailed').textContent = failed;
+  $('gaTileUsers').textContent = users;
+  document.querySelectorAll('#intuneSubGraphactivity [data-ga-tile]').forEach(tile => {
+    tile.style.outline = tile.dataset.gaTile === (gaTileFilter || '') ? '2px solid var(--accent)' : '';
+  });
+  $('btnGaClearKpi').style.display = gaTileFilter ? '' : 'none';
+  const arrow = gaSortDir === 'asc' ? '▲' : '▼';
+  $('gaSortTime').textContent = gaSortKey === 'TimeGenerated' ? arrow : '';
+  $('gaSortUser').textContent = gaSortKey === 'userLabel' ? arrow : '';
+  $('gaSortMethod').textContent = gaSortKey === 'RequestMethod' ? arrow : '';
+  $('gaSortUri').textContent = gaSortKey === 'RequestUri' ? arrow : '';
+  $('gaSortScopes').textContent = gaSortKey === 'Scopes' ? arrow : '';
+  $('gaSortStatus').textContent = gaSortKey === 'statusNum' ? arrow : '';
+
+  const rows = applyGaFilters(gaRows);
+  $('gaRows').innerHTML = rows.map(r => {
+    const who = r.userPrincipalName
+      ? `<div>${esc(r.displayName || r.userPrincipalName)}</div><div class="meta" style="font-size:11px;">${esc(r.userPrincipalName)}</div>`
+      : esc(r.UserId || '—');
+    const method = String(r.RequestMethod || '—').toUpperCase();
+    const methodCls = gaIsWrite(r) ? 'badge-hkcu' : 'badge-64';
+    const status = r.statusNum >= 0 ? String(r.statusNum) : '—';
+    const statusCls = r.statusNum >= 500 || r.statusNum === 401 || r.statusNum === 403 ? 'badge-hkcu' : (r.statusNum >= 400 ? 'badge-hkcu' : (r.statusNum >= 200 && r.statusNum < 300 ? 'badge-both' : 'badge-hklm'));
+    return `<tr>
+      <td class="date" style="white-space:nowrap;">${esc(gaFmtTime(r.TimeGenerated))}</td>
+      <td>${who}</td>
+      <td><span class="badge ${methodCls}">${esc(method)}</span></td>
+      <td style="word-break:break-all; font-family:ui-monospace, monospace; font-size:12px;">${esc(r.RequestUri || '—')}</td>
+      <td style="word-break:break-word; font-size:12px;">${esc(r.Scopes || '—')}</td>
+      <td><span class="badge ${statusCls}">${esc(status)}</span></td>
+    </tr>`;
+  }).join('');
+  const cap = gaCapped ? ` (latest ${GA_TAKE})` : '';
+  $('gaCount').textContent = rows.length + (rows.length !== gaRows.length ? ` of ${gaRows.length}` : '') + cap;
+}
+
+async function loadGraphActivity(force) {
+  if (gaLoading) return;
+  if (gaLoaded && !force) return;
+  const saved = gaWorkspaceId();
+  if (document.activeElement !== $('gaWorkspaceInput')) $('gaWorkspaceInput').value = saved;
+  $('gaError').innerHTML = '';
+  $('gaNotice').innerHTML = '';
+  if (!GUID_RX.test(saved)) {
+    gaLoaded = false;
+    gaRows = [];
+    gaCapped = false;
+    $('gaLoading').style.display = 'none';
+    $('gaContent').style.display = 'none';
+    $('gaTileTotal').textContent = '—';
+    $('gaTileWrites').textContent = '—';
+    $('gaTileFailed').textContent = '—';
+    $('gaTileUsers').textContent = '—';
+    $('gaNotice').innerHTML = `<div class="notice-banner">Paste the Log Analytics workspace id that receives <strong>Microsoft Graph activity logs</strong>, then <strong>Save &amp; query</strong>. The id is stored in this browser for the signed-in account only.</div>`;
+    return;
+  }
+
+  gaLoading = true;
+  $('gaLoading').style.display = '';
+  $('gaContent').style.display = 'none';
+  try {
+    const token = await gaToken();
+    const query = [
+      'MicrosoftGraphActivityLogs',
+      '| where TimeGenerated >= ago(30d)',
+      `| where AppId == "${GA_APP_ID}"`,
+      '| project TimeGenerated, UserId, RequestMethod, RequestUri, Scopes, ResponseStatusCode',
+      '| order by TimeGenerated desc',
+      `| take ${GA_TAKE}`
+    ].join('\n');
+    const res = await fetch(`https://api.loganalytics.io/v1/workspaces/${saved}/query?timespan=P30D`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query })
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(gaErrorText(res.status, text));
+    let json = {};
+    try { json = JSON.parse(text); } catch (_) { throw new Error('Log Analytics returned a non-JSON body.'); }
+    if (json.error) {
+      const inner = (json.error.innererror && json.error.innererror.message) || json.error.message || 'Query failed';
+      throw new Error(gaErrorText(400, JSON.stringify({ error: { message: inner } })));
+    }
+    const rows = gaLaRows(json);
+    gaCapped = rows.length >= GA_TAKE;
+    await gaResolveUsers(rows);
+    gaRows = rows;
+    gaLoaded = true;
+    $('gaContent').style.display = '';
+    if (!rows.length) {
+      $('gaNotice').innerHTML = `<div class="notice-banner">No calls from the Microsoft MCP Server for IT Admins in the last 30 days. That is expected until an MCP client has signed in against this tenant, or until the diagnostic setting has been collecting for a while.</div>`;
+    } else if (gaCapped) {
+      $('gaNotice').innerHTML = `<div class="notice-banner">Showing the latest ${GA_TAKE} calls from the last 30 days.</div>`;
+    }
+    renderGraphActivity();
+  } catch (e) {
+    gaLoaded = false;
+    console.warn('MCP activity query failed', e.message || e);
+    $('gaError').innerHTML = `<div class="error-banner">${esc(e.message || e)}</div>`;
+  } finally {
+    gaLoading = false;
+    $('gaLoading').style.display = 'none';
+  }
+}
+
+function exportGraphActivityCsv() {
+  const rows = applyGaFilters(gaRows);
+  const header = ['TimeGenerated','UserId','DisplayName','UPN','RequestMethod','RequestUri','Scopes','ResponseStatusCode'];
+  const lines = [header.join(',')].concat(rows.map(r => [
+    r.TimeGenerated, r.UserId, r.displayName || '', r.userPrincipalName || '',
+    r.RequestMethod, r.RequestUri, r.Scopes, r.statusNum >= 0 ? r.statusNum : ''
+  ].map(escCsv).join(',')));
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `mcp-activity-${new Date().toISOString().slice(0,10)}.csv`;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+$('gaWorkspaceInput').value = gaWorkspaceId();
+$('gaWorkspaceInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnGaWorkspaceSave').click(); });
+$('btnGaWorkspaceSave').addEventListener('click', () => {
+  const raw = $('gaWorkspaceInput').value.trim();
+  if (raw && !GUID_RX.test(raw)) {
+    $('gaError').innerHTML = `<div class="error-banner">Workspace ID has to be a GUID, like 11111111-2222-3333-4444-555555555555.</div>`;
+    return;
+  }
+  gaSaveWorkspace(raw);
+  loadGraphActivity(true);
+});
+$('gaFilter').addEventListener('input', () => { if (gaLoaded) renderGraphActivity(); });
+$('btnGaRefresh').addEventListener('click', () => loadGraphActivity(true));
+$('btnGaExport').addEventListener('click', exportGraphActivityCsv);
+$('btnGaClearKpi').addEventListener('click', () => { gaTileFilter = null; renderGraphActivity(); });
+document.querySelectorAll('#intuneSubGraphactivity [data-ga-sort]').forEach(th => {
+  th.addEventListener('click', () => {
+    if (!gaLoaded) return;
+    const key = th.dataset.gaSort;
+    if (gaSortKey === key) gaSortDir = gaSortDir === 'asc' ? 'desc' : 'asc';
+    else { gaSortKey = key; gaSortDir = key === 'TimeGenerated' || key === 'statusNum' ? 'desc' : 'asc'; }
+    renderGraphActivity();
+  });
+});
+document.querySelectorAll('#intuneSubGraphactivity [data-ga-tile]').forEach(tile => {
+  tile.addEventListener('click', () => {
+    if (!gaLoaded) return;
+    const target = tile.dataset.gaTile;
+    gaTileFilter = !target || gaTileFilter === target ? null : target;
+    renderGraphActivity();
+  });
 });
 </script>
 <div class="session-pill" id="sessionPill" title="Click to reset">
